@@ -8,14 +8,15 @@ cd "${REPO_ROOT}"
 source "${REPO_ROOT}/scripts/swiftpm-env.sh"
 
 APP_NAME="MetalPie"
-BUNDLE_ID="com.metalpie.app"
+DISPLAY_NAME="MetalPie Privacy"
+BUNDLE_ID="io.github.paul-1437.metalpie-privacy"
 DEFAULT_GIT_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || echo '1.0.2')"
 VERSION="${METALPIE_VERSION:-${DEFAULT_GIT_VERSION}}"
 VERSION="${VERSION#v}"
 BUILD_NUMBER="${METALPIE_BUILD_NUMBER:-1}"
 SCRATCH_PATH="${METALPIE_RELEASE_SCRATCH:-.build-release}"
 DIST_DIR="${REPO_ROOT}/dist"
-APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
+APP_BUNDLE="${DIST_DIR}/${DISPLAY_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
@@ -77,7 +78,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>${APP_NAME}</string>
+    <string>${DISPLAY_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIconFile</key>
@@ -87,7 +88,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>${APP_NAME}</string>
+    <string>${DISPLAY_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

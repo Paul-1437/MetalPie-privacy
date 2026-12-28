@@ -26,11 +26,12 @@ public struct WindowSelection: @unchecked Sendable {
 public final class WindowPicker: NSObject, SCContentSharingPickerObserver {
     private var pending: CheckedContinuation<WindowSelection?, Error>?
 
-    public func choose() async throws -> WindowSelection? {
+    public func choose(excluding windowIDs: [CGWindowID] = []) async throws -> WindowSelection? {
         guard pending == nil else { return nil }
         let picker = SCContentSharingPicker.shared
         var configuration = SCContentSharingPickerConfiguration()
         configuration.allowedPickerModes = [.singleWindow]
+        configuration.excludedWindowIDs = windowIDs.map(Int.init)
         configuration.allowsChangingSelectedContent = false
         if let id = Bundle.main.bundleIdentifier {
             configuration.excludedBundleIDs = [id]

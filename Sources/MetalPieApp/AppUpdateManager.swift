@@ -39,12 +39,12 @@ public enum AppUpdateState: Equatable, Sendable {
     }
 }
 
-/// Native macOS in-app updater powered by GitHub Releases (`Mastarok/MetalPie`):
+/// Native macOS in-app updater powered by GitHub Releases (`Paul-1437/MetalPie-privacy`):
 /// - Checks `releases/latest` asynchronously (with 12-hour throttle for automatic startup checks).
 /// - Downloads the ARM64 `.dmg` with live progress & cancel support.
 /// - Verifies SHA-256 checksum (via GitHub API digest and/or companion `.dmg.sha256` file).
 /// - Mounts the DMG privately (`hdiutil attach -nobrowse -readonly -plist`), verifies `codesign`,
-///   stages `MetalPie.app`, and performs an atomic swap + relaunch (or opens the verified DMG in Finder
+///   stages `MetalPie Privacy.app`, and performs an atomic swap + relaunch (or opens the verified DMG in Finder
 ///   when running unbundled or from a read-only / App Translocation directory).
 @Observable
 @MainActor
@@ -107,7 +107,7 @@ public final class AppUpdateManager {
         let userAgent = "MetalPie/\(currentVersion.numericString) (macOS)"
 
         do {
-            // Step 1: Rate-limit-free latest stable tag probe on `github.com/Mastarok/MetalPie/releases/latest`.
+            // Step 1: Rate-limit-free latest stable tag probe on `github.com/Paul-1437/MetalPie-privacy/releases/latest`.
             var webReq = URLRequest(url: AppUpdateEvaluator.latestReleaseWebURL)
             webReq.httpMethod = "GET"
             webReq.timeoutInterval = 15
@@ -240,7 +240,7 @@ public final class AppUpdateManager {
         )
     }
 
-    /// Downloads the release DMG, verifies SHA-256 checksum & code signature, and stages `MetalPie.app`.
+    /// Downloads the release DMG, verifies SHA-256 checksum & code signature, and stages `MetalPie Privacy.app`.
     public func downloadAndPrepareUpdate(_ release: AppUpdateRelease) {
         guard let dmgAsset = release.dmgAsset else {
             openReleasePage(release)
@@ -393,7 +393,7 @@ public final class AppUpdateManager {
                 throw AppUpdateError.checksumMismatch(expected: expected, actual: actualSHA)
             }
 
-            // 2. Mount DMG privately, verify codesign, and stage MetalPie.app off the disk image.
+            // 2. Mount DMG privately, verify codesign, and stage MetalPie Privacy.app off the disk image.
             let stagedAppURL: URL?
             if canInstallInPlace {
                 stagedAppURL = try await Task.detached(priority: .userInitiated) {
@@ -436,12 +436,12 @@ public final class AppUpdateManager {
             )
         }
 
-        let mountedApp = mountPoint.appendingPathComponent("MetalPie.app", isDirectory: true)
+        let mountedApp = mountPoint.appendingPathComponent("MetalPie Privacy.app", isDirectory: true)
         guard FileManager.default.fileExists(atPath: mountedApp.path) else {
             throw NSError(
                 domain: "com.metalpie.updater",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "MetalPie.app was not found inside the downloaded DMG."]
+                userInfo: [NSLocalizedDescriptionKey: "MetalPie Privacy.app was not found inside the downloaded DMG."]
             )
         }
 
@@ -453,7 +453,7 @@ public final class AppUpdateManager {
             throw NSError(
                 domain: "com.metalpie.updater",
                 code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "Downloaded MetalPie.app failed code signature verification."]
+                userInfo: [NSLocalizedDescriptionKey: "Downloaded MetalPie Privacy.app failed code signature verification."]
             )
         }
 
@@ -463,7 +463,7 @@ public final class AppUpdateManager {
         }
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
-        let stagedApp = stagingDir.appendingPathComponent("MetalPie.app", isDirectory: true)
+        let stagedApp = stagingDir.appendingPathComponent("MetalPie Privacy.app", isDirectory: true)
         let copyResult = try runProcess(
             executable: "/usr/bin/ditto",
             arguments: [mountedApp.path, stagedApp.path]
@@ -472,7 +472,7 @@ public final class AppUpdateManager {
             throw NSError(
                 domain: "com.metalpie.updater",
                 code: 4,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to stage updated MetalPie.app."]
+                userInfo: [NSLocalizedDescriptionKey: "Failed to stage updated MetalPie Privacy.app."]
             )
         }
         return stagedApp

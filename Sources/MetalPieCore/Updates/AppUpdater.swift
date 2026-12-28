@@ -208,8 +208,8 @@ public enum AppUpdateError: LocalizedError, Equatable, Sendable {
 // MARK: - Pure Update Evaluator & Verification Helpers
 
 public enum AppUpdateEvaluator: Sendable {
-    public static let defaultRepositoryOwner = "Mastarok"
-    public static let defaultRepositoryName = "MetalPie"
+    public static let defaultRepositoryOwner = "Paul-1437"
+    public static let defaultRepositoryName = "MetalPie-privacy"
     public static let fallbackCurrentVersion = SemanticVersion(major: 1, minor: 0, patch: 2)
 
     public static var latestReleaseAPIURL: URL {

@@ -34,7 +34,7 @@ MetalPie captures individual windows via `ScreenCaptureKit`, runs multi-pass Met
 
 ## Installation
 
-Build this fork with `./scripts/build-app.sh` and open `dist/MetalPie.app`. Upstream releases use a different capture flow.
+Build this fork with `./scripts/build-app.sh` and open `dist/MetalPie Privacy.app`. Upstream releases use a different capture flow.
 
 Choose **Fullscreen** or **Windowed**, then share one window in the macOS picker. You do not need to grant Screen & System Audio Recording access. Shortcuts, the timer, and auto-scale also open the picker. If an app replaces its window when entering fullscreen, start a new session and select the replacement.
 
@@ -67,7 +67,7 @@ Requires macOS 15.2+ and Swift 6.0+ (Xcode or Apple Command Line Tools; no `.xco
 # Run unit, Metal shader, and integration tests
 ./scripts/test.sh
 
-# Build and code-sign dist/MetalPie.app
+# Build and code-sign dist/MetalPie Privacy.app
 ./scripts/build-app.sh
 
 # Build compressed DMG and SHA-256 checksum (dist/MetalPie-1.0.0-arm64.dmg)

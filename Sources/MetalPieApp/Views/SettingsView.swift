@@ -580,8 +580,8 @@ struct SettingsView: View {
                     ProgressView()
                         .controlSize(.small)
                     Text(l10n.tr(
-                        "Replacing MetalPie.app and relaunching…",
-                        "正在更新 MetalPie.app 并重启…"
+                        "Replacing MetalPie Privacy.app and relaunching…",
+                        "正在更新 MetalPie Privacy.app 并重启…"
                     ))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)

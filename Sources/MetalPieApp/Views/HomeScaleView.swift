@@ -10,6 +10,18 @@ import SwiftUI
 /// - Native macOS single-window picker
 struct HomeScaleView: View {
     @Bindable var coordinator: AppCoordinator
+    @State private var searchQuery = ""
+
+    private var filteredWindows: [WindowDescriptor] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return coordinator.windows }
+        return coordinator.windows.filter { win in
+            win.appName.localizedCaseInsensitiveContains(q)
+                || win.title.localizedCaseInsensitiveContains(q)
+                || (win.bundleIdentifier?.localizedCaseInsensitiveContains(q) ?? false)
+        }
+    }
+
     var body: some View {
         let l10n = coordinator.l10n
 
@@ -50,12 +62,18 @@ struct HomeScaleView: View {
                 }
 
                 Text(l10n.tr(
-                    "Choose Fullscreen or Windowed, then share one window in the macOS picker.",
-                    "选择全屏或窗口缩放，然后在 macOS 选择器中共享一个窗口。"
+                    "Choose a window below, then confirm it in the macOS picker.",
+                    "在下方选择窗口，然后在 macOS 选择器中确认。"
                 ))
                 .foregroundStyle(.secondary)
+
+                windowPickerSection(l10n: l10n)
             }
             .padding(20)
+        }
+        .task { await coordinator.refreshWindows() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await coordinator.refreshWindows() }
         }
     }
 
@@ -437,5 +455,205 @@ struct HomeScaleView: View {
             ?? ScalingMode.metalFXSpatialID
         coordinator.updateDefaultProfile { $0.scalingModeID = targetID }
         coordinator.selectedScalingModeID = targetID
+    }
+
+    private func windowPickerSection(l10n: L10n) -> some View {
+        let columns = [GridItem(.adaptive(minimum: 255, maximum: 345), spacing: 12)]
+
+        return SectionCard {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Text(l10n.tr("Windows", "窗口"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("(\(filteredWindows.count))")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    TextField(l10n.tr("Search…", "搜索…"), text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: 230)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                Button {
+                    Task { await coordinator.refreshWindows() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .disabled(coordinator.isRefreshingWindows)
+                .help(l10n.tr("Refresh", "刷新"))
+            }
+
+            if coordinator.isRefreshingWindows && coordinator.windows.isEmpty {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if filteredWindows.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                    Text(searchQuery.isEmpty ? l10n.tr("No Windows", "无可用窗口") : l10n.tr("No matching windows", "没有匹配的窗口"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+            } else {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(filteredWindows) { win in
+                        windowCard(win, l10n: l10n)
+                    }
+                }
+            }
+        }
+    }
+
+    private func windowCard(_ window: WindowDescriptor, l10n: L10n) -> some View {
+        let isActiveTarget = coordinator.activeWindow?.windowID == window.windowID
+        let display = ScreenGeometry.bestDisplay(forCGRect: window.cgBounds, in: coordinator.displays)
+        let isWineOrFullscreen = (window.bundleIdentifier?.lowercased().contains("wine") ?? false)
+            || (window.bundleIdentifier?.lowercased().contains("crossover") ?? false)
+            || (display.map { WindowEnumerator.boundsCoversDisplay(window.cgBounds, displayBounds: $0.cgBounds) } ?? false)
+        let matchedProfile = coordinator.config.matchingProfile(for: window)
+        let icon = NSRunningApplication(processIdentifier: window.pid)?.icon
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(height: 118)
+                    .overlay {
+                        if let icon {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 56, height: 56)
+                        } else {
+                            Image(systemName: "macwindow")
+                                .font(.system(size: 28))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                VStack {
+                    HStack {
+                        if let display {
+                            HStack(spacing: 4) {
+                                Image(systemName: display.isPrimary ? "laptopcomputer" : "display")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text(displayBadgeText(display, l10n: l10n))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.68), in: Capsule())
+                        }
+                        Spacer(minLength: 4)
+                        if isActiveTarget {
+                            StatusBadge(l10n.tr("Active", "运行中"), color: .green)
+                        } else if isWineOrFullscreen {
+                            StatusBadge(l10n.tr("Fullscreen / Wine", "全屏 / Wine"), color: .purple)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(6)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(window.appName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text(window.title.isEmpty ? l10n.tr("Untitled", "无标题") : window.title)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    Text(verbatim: "\(window.estimatedPixelSize.width)×\(window.estimatedPixelSize.height)")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    if let display {
+                        Text("· \(display.name)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                if !matchedProfile.isDefault {
+                    StatusBadge(matchedProfile.name, color: .cyan)
+                }
+                Spacer(minLength: 4)
+
+                Button {
+                    Task {
+                        await coordinator.chooseWindowAndScale(
+                            presentationOverride: .windowed(), requestedWindow: window
+                        )
+                    }
+                } label: {
+                    Image(systemName: "macwindow")
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .disabled(matchedProfile.threeDGameMode)
+                .help(l10n.tr("Windowed Scale", "窗口缩放"))
+
+                Button {
+                    Task {
+                        await coordinator.chooseWindowAndScale(
+                            presentationOverride: .fullscreen, requestedWindow: window
+                        )
+                    }
+                } label: {
+                    Label(l10n.tr("Scale", "缩放"), systemImage: "play.fill")
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(
+                    isActiveTarget ? Color.green.opacity(0.6) : Color.primary.opacity(0.08),
+                    lineWidth: isActiveTarget ? 1.5 : 1
+                )
+        }
+    }
+
+    private func displayBadgeText(_ display: DisplayDescriptor, l10n: L10n) -> String {
+        if display.isPrimary && display.name.localizedCaseInsensitiveContains("built-in") {
+            return l10n.tr("Built-in", "内置屏幕")
+        }
+        return display.name
     }
 }

@@ -39,8 +39,13 @@ public struct MainWindowView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 8) {
                     sidebarAppIcon
-                    Text("MetalPie")
-                        .font(.system(size: 14, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("MetalPie Privacy")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(verbatim: coordinator.updateManager.currentVersion.displayString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                 }
                 .padding(.leading, 16)

@@ -40,20 +40,20 @@ struct AppUpdaterTests {
           "tag_name": "v1.0.3",
           "name": "MetalPie v1.0.3",
           "body": "### What's New\\n- In-app updater\\n- Screenshot cursor fix",
-          "html_url": "https://github.com/Mastarok/MetalPie/releases/tag/v1.0.3",
+          "html_url": "https://github.com/Paul-1437/MetalPie-privacy/releases/tag/v1.0.3",
           "published_at": "2026-11-26T10:00:00Z",
           "draft": false,
           "prerelease": false,
           "assets": [
             {
               "name": "MetalPie-1.0.3-arm64.dmg",
-              "browser_download_url": "https://github.com/Mastarok/MetalPie/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg",
+              "browser_download_url": "https://github.com/Paul-1437/MetalPie-privacy/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg",
               "size": 4567890,
               "digest": "sha256:\(fakeHash.uppercased())"
             },
             {
               "name": "MetalPie-1.0.3-arm64.dmg.sha256",
-              "browser_download_url": "https://github.com/Mastarok/MetalPie/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg.sha256",
+              "browser_download_url": "https://github.com/Paul-1437/MetalPie-privacy/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg.sha256",
               "size": 96
             }
           ]
@@ -87,7 +87,7 @@ struct AppUpdaterTests {
         let draftJSON = """
         {
           "tag_name": "v1.0.4",
-          "html_url": "https://github.com/Mastarok/MetalPie/releases/tag/v1.0.4",
+          "html_url": "https://github.com/Paul-1437/MetalPie-privacy/releases/tag/v1.0.4",
           "draft": true,
           "prerelease": false,
           "assets": []
@@ -100,7 +100,7 @@ struct AppUpdaterTests {
         let preJSON = """
         {
           "tag_name": "v1.0.4-rc.1",
-          "html_url": "https://github.com/Mastarok/MetalPie/releases/tag/v1.0.4-rc.1",
+          "html_url": "https://github.com/Paul-1437/MetalPie-privacy/releases/tag/v1.0.4-rc.1",
           "draft": false,
           "prerelease": true,
           "assets": []
@@ -180,19 +180,19 @@ struct AppUpdaterTests {
     @Test("Rate-limit-free GitHub web JSON, redirect URL, expanded_assets HTML, and Atom feed parse cleanly")
     func rateLimitFreeWebFallbackParsers() throws {
         // 1. Web JSON stub from github.com/.../releases/latest
-        let webJSON = #"{"id":457882967,"tag_name":"v1.0.3","update_url":"/Mastarok/MetalPie/releases/tag/v1.0.3"}"#
+        let webJSON = #"{"id":457882967,"tag_name":"v1.0.3","update_url":"/Paul-1437/MetalPie-privacy/releases/tag/v1.0.3"}"#
         #expect(AppUpdateEvaluator.parseLatestTag(fromWebJSON: Data(webJSON.utf8), finalURL: nil) == "v1.0.3")
 
         // 2. Fallback to redirected final URL when body is HTML
-        let redirectURL = URL(string: "https://github.com/Mastarok/MetalPie/releases/tag/v1.0.4")!
+        let redirectURL = URL(string: "https://github.com/Paul-1437/MetalPie-privacy/releases/tag/v1.0.4")!
         #expect(AppUpdateEvaluator.parseLatestTag(fromWebJSON: Data("<html></html>".utf8), finalURL: redirectURL) == "v1.0.4")
 
         // 3. Expanded assets HTML + Atom XML release assembly
         let fakeHash = "283ecbb9940e2f4794e99bac89995f881ad42ca2daa86e9edb229e0750c3cc9e"
         let expandedHTML = """
-        <a href="/Mastarok/MetalPie/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg" rel="nofollow">
+        <a href="/Paul-1437/MetalPie-privacy/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg" rel="nofollow">
         <span class="Truncate-text">sha256:\(fakeHash)</span>
-        <a href="/Mastarok/MetalPie/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg.sha256" rel="nofollow">
+        <a href="/Paul-1437/MetalPie-privacy/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg.sha256" rel="nofollow">
         """
         let atomXML = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -200,7 +200,7 @@ struct AppUpdaterTests {
           <entry>
             <id>tag:github.com,2008:Repository/1471473963/v1.0.3</id>
             <updated>2026-11-26T10:00:00Z</updated>
-            <link rel="alternate" type="text/html" href="https://github.com/Mastarok/MetalPie/releases/tag/v1.0.3"/>
+            <link rel="alternate" type="text/html" href="https://github.com/Paul-1437/MetalPie-privacy/releases/tag/v1.0.3"/>
             <title>MetalPie v1.0.3</title>
             <content type="html">&lt;h3&gt;Highlights&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;In-app updater&lt;/li&gt;&lt;li&gt;Cursor &amp;amp; screenshot fix&lt;/li&gt;&lt;/ul&gt;</content>
           </entry>
@@ -215,8 +215,8 @@ struct AppUpdaterTests {
         )
         #expect(release.version == SemanticVersion(major: 1, minor: 0, patch: 3))
         #expect(release.title == "MetalPie v1.0.3")
-        #expect(release.dmgAsset?.downloadURL.absoluteString == "https://github.com/Mastarok/MetalPie/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg")
-        #expect(release.sha256Asset?.downloadURL.absoluteString == "https://github.com/Mastarok/MetalPie/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg.sha256")
+        #expect(release.dmgAsset?.downloadURL.absoluteString == "https://github.com/Paul-1437/MetalPie-privacy/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg")
+        #expect(release.sha256Asset?.downloadURL.absoluteString == "https://github.com/Paul-1437/MetalPie-privacy/releases/download/v1.0.3/MetalPie-1.0.3-arm64.dmg.sha256")
         #expect(release.expectedSHA256 == fakeHash)
         #expect(release.releaseNotes.contains("In-app updater"))
         #expect(release.releaseNotes.contains("Cursor & screenshot fix"))

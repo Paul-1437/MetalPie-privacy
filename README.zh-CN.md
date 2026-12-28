@@ -34,7 +34,7 @@ MetalPie 通过 `ScreenCaptureKit` 零拷贝采集目标窗口，在 GPU 上执�
 
 ## 安装
 
-使用 `./scripts/build-app.sh` 构建此分支，然后打开 `dist/MetalPie.app`。上游发布版的采集流程不同。
+使用 `./scripts/build-app.sh` 构建此分支，然后打开 `dist/MetalPie Privacy.app`。上游发布版的采集流程不同。
 
 选择「全屏缩放」或「窗口缩放」，然后在 macOS 系统选择器中共享单个窗口。无需授予「录屏与系统录音」权限。快捷键、倒计时和自动缩放也会打开选择器。若应用进入全屏时创建新窗口，请重新启动缩放并选择新窗口。
 
@@ -67,7 +67,7 @@ MetalPie 通过 `ScreenCaptureKit` 零拷贝采集目标窗口，在 GPU 上执�
 # 运行单元测试、Metal 着色器测试与集成测试
 ./scripts/test.sh
 
-# 编译并签名 dist/MetalPie.app
+# 编译并签名 dist/MetalPie Privacy.app
 ./scripts/build-app.sh
 
 # 打包压缩 DMG 与 SHA-256 校验文件（dist/MetalPie-1.0.0-arm64.dmg）

@@ -87,7 +87,7 @@ jobs:
       - name: Run core unit tests
         run: swift test --filter MetalPieCoreTests
 
-      - name: Build MetalPie.app and DMG
+      - name: Build MetalPie Privacy.app and DMG
         env:
           METALPIE_VERSION: ${{ steps.version.outputs.app_version }}
           METALPIE_DMG_VERSION: ${{ steps.version.outputs.dmg_version }}
@@ -121,12 +121,9 @@ jobs:
           ## MetalPie ${TAG_NAME} (macOS Apple Silicon)
 
           ### Installation / 安装说明
-          1. Download \`MetalPie-${DMG_VER}-arm64.dmg\` and drag **MetalPie.app** into **Applications**.
-          2. First launch: because the build is ad-hoc signed, if macOS Gatekeeper warns on open, run:
-             \`\`\`bash
-             xattr -dr com.apple.quarantine /Applications/MetalPie.app
-             \`\`\`
-          3. Grant **Screen Recording** (required) and **Accessibility** (for scaled cursor alignment) in *System Settings → Privacy & Security*.
+          1. Download \`MetalPie-${DMG_VER}-arm64.dmg\` and drag **MetalPie Privacy.app** into **Applications**.
+          2. This ad-hoc signed build requires macOS 15.2 or later on Apple Silicon.
+          3. Open MetalPie Privacy, choose a window, and confirm in the macOS picker. Accessibility is optional for scaled cursor alignment.
 
           **SHA-256:** \`${CHECKSUM}\`
           EOF

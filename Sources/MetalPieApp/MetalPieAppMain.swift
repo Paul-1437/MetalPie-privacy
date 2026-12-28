@@ -49,7 +49,7 @@ struct MetalPieApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("MetalPie", id: "main") {
+        Window("MetalPie Privacy", id: "main") {
             MainWindowView(coordinator: coordinator)
                 .onAppear {
                     let coord = coordinator
@@ -102,7 +102,7 @@ struct MetalPieApp: App {
         MenuBarExtra {
             menuBarContent
         } label: {
-            Label("MetalPie", systemImage: coordinator.isScalingSessionOpen ? "sparkles.tv.fill" : "sparkles.tv")
+            Label("MetalPie Privacy", systemImage: coordinator.isScalingSessionOpen ? "sparkles.tv.fill" : "sparkles.tv")
         }
         .menuBarExtraStyle(.menu)
     }
@@ -232,7 +232,7 @@ struct MetalPieApp: App {
             bringMainWindowToFront()
         }
 
-        Button(l10n.tr("Quit MetalPie", "退出 MetalPie")) {
+        Button(l10n.tr("Quit MetalPie Privacy", "退出 MetalPie Privacy")) {
             coordinator.prepareForTermination()
             NSApp.terminate(nil)
         }

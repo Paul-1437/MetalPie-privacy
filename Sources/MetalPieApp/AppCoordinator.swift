@@ -969,7 +969,10 @@ public final class AppCoordinator {
         }
     }
 
-    public func chooseWindowAndScale(presentationOverride: PresentationMode) async {
+    public func chooseWindowAndScale(
+        presentationOverride: PresentationMode,
+        requestedWindow: WindowDescriptor? = nil
+    ) async {
         guard !isStartingSession else { return }
         isStartingSession = true
         defer { isStartingSession = false }
@@ -982,8 +985,22 @@ public final class AppCoordinator {
         }
 
         do {
-            guard let selection = try await windowPicker.choose() else {
+            // Exclusions narrow the picker, but other windows can appear while it is open.
+            let excludedIDs = requestedWindow.map { target in
+                windows.map(\.windowID).filter { $0 != target.windowID }
+            } ?? []
+            guard let selection = try await windowPicker.choose(excluding: excludedIDs) else {
                 windowPicker.endSession()
+                return
+            }
+            if let target = requestedWindow,
+               selection.window.windowID != target.windowID || selection.window.pid != target.pid {
+                windowPicker.endSession()
+                lastErrorMessage = l10n.tr(
+                    "The shared window didn't match the selected window. Choose it again from the list.",
+                    "共享窗口与所选窗口不匹配，请从列表中重新选择。"
+                )
+                await refreshWindows()
                 return
             }
             try await startScaling(selection: selection, presentationOverride: presentationOverride)
