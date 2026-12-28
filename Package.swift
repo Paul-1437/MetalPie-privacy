@@ -5,7 +5,7 @@ let package = Package(
     name: "MetalPie",
     defaultLocalization: "en",
     platforms: [
-        .macOS(.v14)
+        .macOS("15.2")
     ],
     products: [
         .library(name: "MetalPieCore", targets: ["MetalPieCore"]),

@@ -97,13 +97,11 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>15.2</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>MetalPie requires Screen Recording permission to capture target game and application windows via ScreenCaptureKit with zero-copy GPU performance.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

@@ -36,6 +36,7 @@ struct ProfilesView: View {
                 .frame(minWidth: 500)
             }
         }
+        .task { await coordinator.refreshWindows() }
     }
 
     // MARK: - Left Sidebar

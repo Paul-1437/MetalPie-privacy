@@ -21,7 +21,7 @@ MetalPie 通过 `ScreenCaptureKit` 零拷贝采集目标窗口，在 GPU 上执�
 ## 主要功能
 
 - **超分与着色器**：内置 21 种预设模式与 30 种 GPU 效果（14 个 `.metal` 着色器库），涵盖 MetalFX Spatial、AMD FSR 1.0 (EASU + RCAS)、FXAA 3.11、SGSR、Anime4K v4.0.1 官方模式（`Mode A`、`B`、`C`、`A+A`、`B+B`、`C+A`）、CuNNy 2×、FSRCNNX 2×、xBRZ、CRT-Geom、CRT-Lottes、Jinc、Lanczos6、CAS 以及 Apple ML 超分（macOS 26+）。
-- **帧生成**：支持 2× / 3× / 4× 补帧；macOS 26+ 使用 VideoToolbox ML（`VTFrameProcessor`），macOS 14–15 自动回退至 Metal 光流插帧，并内置场景切换与伪影保护。
+- **帧生成**：支持 2× / 3× / 4× 补帧；macOS 26+ 使用 VideoToolbox ML（`VTFrameProcessor`），macOS 15 自动回退至 Metal 光流插帧，并内置场景切换与伪影保护。
 - **全屏与窗口缩放**：支持全屏叠加（自动避开 MacBook Pro 刘海区域）与可调大小的窗口模式，提供九宫格对齐、边缘裁切和按应用匹配配置文件。
 - **输入与光标对齐**：通过 `CGEventTap` 将点击、拖动和滚轮映射到缩放后的窗口坐标，同步绘制缩放光标、识别游戏鼠标锁定，并提供全局强制退出快捷键（`⌃⌥⌘⎋`）与光标异常恢复看门狗。
 - **多显示器与色彩**：支持混合 DPI（`@1x` / `@2x`）与任意多屏排列、10-bit 广色域 / HDR（`RGBA16F`）、ProMotion VRR 直出模式以及无光标 PNG 截图。
@@ -29,20 +29,16 @@ MetalPie 通过 `ScreenCaptureKit` 零拷贝采集目标窗口，在 GPU 上执�
 
 ## 系统要求
 
-- **macOS 14.0+**（建议使用 Apple Silicon）
-- **macOS 15.0+** 支持 HDR 采集（`ScreenCaptureKit` HDR）
+- **macOS 15.2+**（建议使用 Apple Silicon）
 - **macOS 26.0+** 支持 VideoToolbox ML 帧生成与超分
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Mastarok/MetalPie/releases) 下载最新 `.dmg` 文件，将 `MetalPie.app` 拖入「应用程序」目录。
-2. 当前发布包采用本地 ad-hoc 签名。首次打开若被 macOS Gatekeeper 拦截，可在终端执行：
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/MetalPie.app
-   ```
-3. 在「**系统设置 → 隐私与安全性**」中授予权限：
-   - **录屏与系统录音**（必需）：用于 `ScreenCaptureKit` 采集目标窗口。
-   - **辅助功能**（非 1:1 缩放下鼠标对齐必需）：用于 `CGEventTap` 映射与限位鼠标输入。
+使用 `./scripts/build-app.sh` 构建此分支，然后打开 `dist/MetalPie.app`。上游发布版的采集流程不同。
+
+选择「全屏缩放」或「窗口缩放」，然后在 macOS 系统选择器中共享单个窗口。无需授予「录屏与系统录音」权限。快捷键、倒计时和自动缩放也会打开选择器。若应用进入全屏时创建新窗口，请重新启动缩放并选择新窗口。
+
+采集窗口无需「辅助功能」权限。非 1:1 缩放下如需鼠标对齐，请在「系统设置 → 隐私与安全性」中启用该权限。
 
 ## 默认快捷键
 
@@ -65,7 +61,7 @@ MetalPie 通过 `ScreenCaptureKit` 零拷贝采集目标窗口，在 GPU 上执�
 
 ## 从源码构建
 
-需要 macOS 14+ 与 Swift 6.0+（Xcode 或 Command Line Tools，无需 `.xcodeproj`）。
+需要 macOS 15.2+ 与 Swift 6.0+（Xcode 或 Command Line Tools，无需 `.xcodeproj`）。
 
 ```bash
 # 运行单元测试、Metal 着色器测试与集成测试

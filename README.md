@@ -21,7 +21,7 @@ MetalPie captures individual windows via `ScreenCaptureKit`, runs multi-pass Met
 ## Features
 
 - **Upscaling & Shaders**: 21 built-in presets and 30 GPU effects across 14 `.metal` libraries, including MetalFX Spatial, AMD FSR 1.0 (EASU + RCAS), FXAA 3.11, SGSR, official Anime4K v4.0.1 modes (`Mode A`, `B`, `C`, `A+A`, `B+B`, `C+A`), CuNNy 2×, FSRCNNX 2×, xBRZ, CRT-Geom, CRT-Lottes, Jinc, Lanczos6, CAS, and Apple ML Super Resolution (macOS 26+).
-- **Frame Generation**: 2× / 3× / 4× interpolation backed by VideoToolbox ML (`VTFrameProcessor`) on macOS 26+, with a Metal optical-flow fallback on macOS 14–15 and automatic scene-cut / artifact fallback.
+- **Frame Generation**: 2× / 3× / 4× interpolation backed by VideoToolbox ML (`VTFrameProcessor`) on macOS 26+, with a Metal optical-flow fallback on macOS 15 and automatic scene-cut / artifact fallback.
 - **Fullscreen & Windowed Scaling**: Supports fullscreen overlays (respecting MacBook Pro notch safe areas) and resizable windowed overlays, with 9-point alignment, pixel cropping, and per-application profiles.
 - **Input & Cursor Alignment**: Synchronizes clicks, drags, and scroll events with scaled coordinates via `CGEventTap`, scales the active system cursor, detects game mouse-grab, and provides an always-active emergency exit (`⌃⌥⌘⎋`) plus watchdog cursor recovery.
 - **Multi-Monitor & Color**: Handles mixed-DPI (`@1x` / `@2x`) and arbitrary monitor layouts, 10-bit wide color / HDR (`RGBA16F`), optional ProMotion VRR direct-scanout, and cursor-free PNG screenshots.
@@ -29,20 +29,16 @@ MetalPie captures individual windows via `ScreenCaptureKit`, runs multi-pass Met
 
 ## Requirements
 
-- **macOS 14.0+** (Apple Silicon recommended)
-- **macOS 15.0+** for HDR capture (`ScreenCaptureKit` HDR)
+- **macOS 15.2+** (Apple Silicon recommended)
 - **macOS 26.0+** for VideoToolbox ML frame generation and super resolution
 
 ## Installation
 
-1. Download the latest `.dmg` from [Releases](https://github.com/Mastarok/MetalPie/releases) and drag `MetalPie.app` into `/Applications`.
-2. Release builds are currently ad-hoc signed. If macOS Gatekeeper blocks the first launch, clear the quarantine attribute:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/MetalPie.app
-   ```
-3. Grant permissions in **System Settings → Privacy & Security**:
-   - **Screen & System Audio Recording** *(required)*: Used by `ScreenCaptureKit` to capture the target window.
-   - **Accessibility** *(required for non-1:1 click alignment)*: Allows `CGEventTap` to remap and confine mouse input onto the scaled window.
+Build this fork with `./scripts/build-app.sh` and open `dist/MetalPie.app`. Upstream releases use a different capture flow.
+
+Choose **Fullscreen** or **Windowed**, then share one window in the macOS picker. You do not need to grant Screen & System Audio Recording access. Shortcuts, the timer, and auto-scale also open the picker. If an app replaces its window when entering fullscreen, start a new session and select the replacement.
+
+Accessibility remains optional for capture. Enable it in System Settings → Privacy & Security for non-1:1 mouse alignment.
 
 ## Shortcuts
 
@@ -65,7 +61,7 @@ Custom multi-pass effect chains can be assembled in the **Scaling Modes** tab an
 
 ## Building from Source
 
-Requires macOS 14+ and Swift 6.0+ (Xcode or Apple Command Line Tools; no `.xcodeproj` required).
+Requires macOS 15.2+ and Swift 6.0+ (Xcode or Apple Command Line Tools; no `.xcodeproj` required).
 
 ```bash
 # Run unit, Metal shader, and integration tests

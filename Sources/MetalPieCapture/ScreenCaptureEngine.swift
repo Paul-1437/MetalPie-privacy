@@ -114,8 +114,6 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         var captureMode: CaptureMode
         var windowID: CGWindowID
         var displayID: CGDirectDisplayID
-        var usesDisplayScopedWindowCapture: Bool
-        var sourceRect: CGRect?
         var pixelWidth: Int
         var pixelHeight: Int
         var backingScaleFactor: Double
@@ -137,7 +135,6 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         var activeProfile: Profile?
         var activeScalingMode: ScalingMode?
         var appliedConfig: AppliedStreamConfig?
-        var detectedChildWindowShrink: Bool = false
         var lastReportedScreenRect: CGRect = .zero
         var lastFrameHostTime: CFAbsoluteTime = 0
         var frameCount: UInt64 = 0
@@ -275,99 +272,6 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         state.withLock { $0.onContentResolutionChanged = handler }
     }
 
-    /// Pure, unit-testable converter returning the display-local `SCStreamConfiguration.sourceRect`
-    /// for a window on `displayCGBounds` (required by ScreenCaptureKit on both primary and secondary
-    /// negative-CG-Y monitors so `SCContentFilter(display:...)` never throws `-3812`).
-    /// Returns `nil` if the window is mostly off-display (< 50% area) or smaller than 64×64 pt.
-    public static func computeDisplayLocalSourceRect(
-        windowCGRect: CGRect,
-        displayCGBounds: CGRect
-    ) -> CGRect? {
-        let win = windowCGRect.standardized
-        let disp = displayCGBounds.standardized
-        guard win.width >= 64, win.height >= 64, disp.width >= 64, disp.height >= 64 else {
-            return nil
-        }
-        let inter = win.intersection(disp)
-        guard !inter.isNull, inter.width >= 64, inter.height >= 64 else {
-            return nil
-        }
-        let winArea = win.width * win.height
-        let interArea = inter.width * inter.height
-        guard winArea > 0, (interArea / winArea) >= 0.5 else {
-            return nil
-        }
-
-        let localX = min(max(0.0, (inter.minX - disp.minX).rounded()), max(0.0, disp.width - 1.0))
-        let localY = min(max(0.0, (inter.minY - disp.minY).rounded()), max(0.0, disp.height - 1.0))
-        let localW = min(max(1.0, inter.width.rounded()), disp.width - localX)
-        let localH = min(max(1.0, inter.height.rounded()), disp.height - localY)
-        guard localW >= 64, localH >= 64 else {
-            return nil
-        }
-        return CGRect(x: localX, y: localY, width: localW, height: localH)
-    }
-
-    /// Returns `true` when `windowCGRect` lies completely inside `displayCGBounds` (within `tolerance` pt),
-    /// meaning a display-scoped `sourceRect` captures 100% of the window with zero clipping.
-    public static func isWindowFullyContainedInDisplay(
-        windowCGRect: CGRect,
-        displayCGBounds: CGRect,
-        tolerance: CGFloat = 2.0
-    ) -> Bool {
-        let win = windowCGRect.standardized
-        let disp = displayCGBounds.standardized
-        guard win.width >= 64, win.height >= 64, disp.width >= 64, disp.height >= 64 else {
-            return false
-        }
-        return win.minX >= disp.minX - tolerance
-            && win.minY >= disp.minY - tolerance
-            && win.maxX <= disp.maxX + tolerance
-            && win.maxY <= disp.maxY + tolerance
-    }
-
-    /// Pure, unit-testable policy deciding whether window capture should use a display-scoped
-    /// `SCContentFilter` + `sourceRect` instead of `SCContentFilter(desktopIndependentWindow:)`.
-    ///
-    /// On macOS, `SCContentFilter(desktopIndependentWindow:)` expands its composite bounding box and
-    /// bilinearly downscales the entire captured window (`contentScale < 1.0`, destroying >85% pixel
-    /// contrast) whenever ANY attached child window (Chrome's `StatusBubbleMac` URL bar, hover tooltips
-    /// at layer 103, tab hover cards, or offscreen fullscreen toolbars) protrudes by even 0.5 pt past
-    /// the parent window — or when macOS's window chrome frame differs from `SCWindow.frame`.
-    ///
-    /// Display-scoped app-inclusive capture with an exact display-local `sourceRect` delivers exact
-    /// `contentScale == 1.0` pixel-sharp frames while still capturing tooltips, status bubbles, and
-    /// popups cleanly and excluding MetalPie's overlay and all other apps. Partially off-screen windows
-    /// (unless fullscreen or shrink-detected) keep `desktopIndependentWindow` to avoid clipping.
-    public static func shouldUseDisplayScopedWindowCapture(
-        windowBounds: CGRect,
-        displays: [DisplayDescriptor],
-        isFullscreenWindow: Bool,
-        didDetectChildWindowShrink: Bool,
-        captureMode: CaptureMode,
-        ignoreShadows: Bool = true
-    ) -> Bool {
-        guard captureMode == .window else { return false }
-        guard let targetDisplay = ScreenGeometry.bestDisplay(forCGRect: windowBounds, in: displays)
-            ?? ScreenGeometry.primaryDisplay(in: displays)
-        else {
-            return false
-        }
-        guard computeDisplayLocalSourceRect(
-            windowCGRect: windowBounds,
-            displayCGBounds: targetDisplay.cgBounds
-        ) != nil else {
-            return false
-        }
-        if isFullscreenWindow || didDetectChildWindowShrink {
-            return true
-        }
-        return ignoreShadows && isWindowFullyContainedInDisplay(
-            windowCGRect: windowBounds,
-            displayCGBounds: targetDisplay.cgBounds
-        )
-    }
-
     /// Pauses or resumes frame emission without tearing down the active `SCStream`
     /// (useful when the target app temporarily loses focus).
     public func setPaused(_ paused: Bool) {
@@ -377,6 +281,7 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
     // MARK: - FrameCaptureSession
 
     public func start(
+        selection: WindowSelection,
         window: WindowDescriptor,
         profile: Profile,
         scalingMode: ScalingMode,
@@ -384,8 +289,8 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         onEvent: @escaping @Sendable (CaptureSessionEvent) -> Void
     ) async throws {
         try await gate.withLock {
-            guard CGPreflightScreenCaptureAccess() else {
-                throw EngineError.screenRecordingPermissionDenied
+            guard selection.window.windowID == window.windowID, selection.window.pid == window.pid else {
+                throw EngineError.targetWindowNotFound(window.windowID)
             }
 
             // Tear down any existing stream cleanly first.
@@ -399,7 +304,6 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
                 s.onFrame = onFrame
                 s.onEvent = onEvent
                 s.isPaused = false
-                s.detectedChildWindowShrink = false
                 s.frameCount = 0
                 s.lastFrameHostTime = 0
                 s.lastReportedScreenRect = window.cgBounds
@@ -416,26 +320,14 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
             }
 
             let displays = await WindowEnumerator.enumerateDisplaysAsync()
-            let isFullscreenWindow = (profile.capture.captureMode == .window)
-                && WindowEnumerator.isFullscreenVideoOrGameWindow(
-                    windowID: window.windowID,
-                    bounds: window.cgBounds,
-                    displays: displays
-                )
-            let useDisplayScoped = Self.shouldUseDisplayScopedWindowCapture(
-                windowBounds: window.cgBounds,
-                displays: displays,
-                isFullscreenWindow: isFullscreenWindow,
-                didDetectChildWindowShrink: false,
-                captureMode: profile.capture.captureMode,
-                ignoreShadows: profile.capture.ignoreShadows
-            )
-            let (filter, scConfig, applied) = try await self.buildFilterAndConfiguration(
-                window: window,
-                profile: profile,
-                displays: displays,
-                useDisplayScopedWindowCapture: useDisplayScoped,
-                isFullscreenWindow: isFullscreenWindow
+            let filter = selection.filter
+            let display = ScreenGeometry.bestDisplay(forCGRect: window.cgBounds, in: displays)
+                ?? ScreenGeometry.primaryDisplay(in: displays)
+            let (scConfig, applied) = await self.buildStreamConfiguration(
+                window: window, profile: profile, displays: displays,
+                targetDisplayDescriptor: display, targetDisplayID: display?.id ?? CGMainDisplayID(),
+                filterPointPixelScale: Double(filter.pointPixelScale),
+                filterContentSize: filter.contentRect.size
             )
 
             // Flush texture cache before attaching new stream to guarantee clean surface tracking.
@@ -475,26 +367,14 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
     }
 
     /// Coalesced live resize/move reconfiguration so macOS titlebar zoom animations
-    /// and edge drags never trigger mid-animation SCShareableContent / IOSurface pool storms,
-    /// while origin-only moves in display-scoped `sourceRect` mode snap swiftly (`40 ms`).
+    /// and edge drags avoid repeated IOSurface allocations.
     public func requestDebouncedResizeReconfiguration(
         window: WindowDescriptor,
         profile: Profile,
         scalingMode: ScalingMode
     ) {
-        let debounceMs: Int? = state.withLock { s in
-            guard s.isRunning else { return nil }
-            if let applied = s.appliedConfig,
-               applied.usesDisplayScopedWindowCapture,
-               let prevRect = applied.sourceRect,
-               abs(Double(window.cgBounds.width) - Double(prevRect.width)) < 2.0,
-               abs(Double(window.cgBounds.height) - Double(prevRect.height)) < 2.0
-            {
-                return Self.fastResizeDebounceMilliseconds
-            }
-            return Self.resizeDebounceMilliseconds
-        }
-        guard let debounceMs else { return }
+        guard isRunning else { return }
+        let debounceMs = Self.resizeDebounceMilliseconds
         scheduleDebouncedResizeReconfig(
             window: window,
             profile: profile,
@@ -533,92 +413,16 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
                 ?? ScreenGeometry.primaryDisplay(in: displays)
             let targetDisplayID = targetDisplayDescriptor?.id ?? CGMainDisplayID()
 
-            let isFullscreenWindow = (profile.capture.captureMode == .window)
-                && WindowEnumerator.isFullscreenVideoOrGameWindow(
-                    windowID: window.windowID,
-                    bounds: window.cgBounds,
-                    displays: displays
-                )
-
-            let didDetectShrink: Bool = self.state.withLock { s in
-                if let prev = s.appliedConfig, prev.windowID != window.windowID {
-                    s.detectedChildWindowShrink = false
-                } else if let prev = s.appliedConfig,
-                          prev.usesDisplayScopedWindowCapture,
-                          !isFullscreenWindow,
-                          !WindowEnumerator.isNotchInsetFullscreenBounds(window.cgBounds, displays: displays),
-                          let disp = targetDisplayDescriptor,
-                          !WindowEnumerator.boundsCoversDisplay(window.cgBounds, displayBounds: disp.cgBounds, tolerance: 4.0),
-                          (abs(Double(window.cgBounds.width) * prev.backingScaleFactor - Double(prev.pixelWidth)) > 16.0
-                           || abs(Double(window.cgBounds.height) * prev.backingScaleFactor - Double(prev.pixelHeight)) > 16.0)
-                {
-                    // Window exited fullscreen / resized back to a normal desktop window:
-                    // clear shrink flag so we cleanly return to `desktopIndependentWindow`.
-                    s.detectedChildWindowShrink = false
-                }
-                return s.detectedChildWindowShrink
+            // Resizing or moving to a new display never changes the authorized filter.
+            guard previousApplied?.windowID == window.windowID,
+                  self.state.withLock({ $0.activeWindow?.pid }) == window.pid else {
+                throw EngineError.targetWindowNotFound(window.windowID)
             }
-
-            let wantsDisplayScoped = Self.shouldUseDisplayScopedWindowCapture(
-                windowBounds: window.cgBounds,
-                displays: displays,
-                isFullscreenWindow: isFullscreenWindow,
-                didDetectChildWindowShrink: didDetectShrink,
-                captureMode: profile.capture.captureMode,
-                ignoreShadows: profile.capture.ignoreShadows
+            let (newSCConfig, newApplied) = await self.buildStreamConfiguration(
+                window: window, profile: profile, displays: displays,
+                targetDisplayDescriptor: targetDisplayDescriptor, targetDisplayID: targetDisplayID,
+                filterPointPixelScale: nil, filterContentSize: nil
             )
-
-            let filterChanged: Bool
-            if let prev = previousApplied {
-                filterChanged = prev.captureMode != profile.capture.captureMode
-                    || prev.windowID != window.windowID
-                    || prev.usesDisplayScopedWindowCapture != wantsDisplayScoped
-                    || ((profile.capture.captureMode == .display || wantsDisplayScoped) && prev.displayID != targetDisplayID)
-            } else {
-                filterChanged = true
-            }
-
-            let newFilter: SCContentFilter?
-            let newSCConfig: SCStreamConfiguration
-            let newApplied: AppliedStreamConfig
-
-            if filterChanged {
-                let built = try await self.buildFilterAndConfiguration(
-                    window: window,
-                    profile: profile,
-                    displays: displays,
-                    useDisplayScopedWindowCapture: wantsDisplayScoped,
-                    isFullscreenWindow: isFullscreenWindow
-                )
-                newFilter = built.0
-                newSCConfig = built.1
-                newApplied = built.2
-            } else {
-                // Fast path: stream target identity & filter mode did NOT change -> SKIP SCShareableContent IPC!
-                // Build SCStreamConfiguration directly from window.cgBounds & display backingScaleFactor.
-                newFilter = nil
-                let localSourceRect: CGRect? = wantsDisplayScoped
-                    ? targetDisplayDescriptor.flatMap {
-                        Self.computeDisplayLocalSourceRect(
-                            windowCGRect: window.cgBounds,
-                            displayCGBounds: $0.cgBounds
-                        )
-                    }
-                    : nil
-                let built = await self.buildStreamConfiguration(
-                    window: window,
-                    profile: profile,
-                    displays: displays,
-                    targetDisplayDescriptor: targetDisplayDescriptor,
-                    targetDisplayID: targetDisplayID,
-                    filterPointPixelScale: nil,
-                    filterContentSize: nil,
-                    usesDisplayScopedWindowCapture: wantsDisplayScoped && localSourceRect != nil,
-                    displayLocalSourceRect: localSourceRect
-                )
-                newSCConfig = built.0
-                newApplied = built.1
-            }
 
             self.state.withLock { s in
                 s.activeWindow = window
@@ -626,32 +430,9 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
                 s.activeScalingMode = scalingMode
             }
 
-            let configChanged = previousApplied != newApplied
-
-            guard filterChanged || configChanged else {
-                return
-            }
-
-            let leavingDisplayScoped = (previousApplied?.usesDisplayScopedWindowCapture == true)
-                && !newApplied.usesDisplayScopedWindowCapture
+            guard previousApplied != newApplied else { return }
             do {
-                if leavingDisplayScoped {
-                    // Clear display-local `sourceRect` BEFORE switching back to `desktopIndependentWindow`
-                    // so SCK never rejects an out-of-bounds `sourceRect` during filter transition.
-                    if configChanged {
-                        try await stream.updateConfiguration(newSCConfig)
-                    }
-                    if let newFilter, filterChanged {
-                        try await stream.updateContentFilter(newFilter)
-                    }
-                } else {
-                    if let newFilter, filterChanged {
-                        try await stream.updateContentFilter(newFilter)
-                    }
-                    if configChanged {
-                        try await stream.updateConfiguration(newSCConfig)
-                    }
-                }
+                try await stream.updateConfiguration(newSCConfig)
             } catch {
                 PipelineLog.shared.warning(
                     .capture,
@@ -676,14 +457,11 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
 
             self.state.withLock { s in
                 s.appliedConfig = newApplied
-                if newApplied.usesDisplayScopedWindowCapture {
-                    s.lastReportedScreenRect = window.cgBounds
-                }
             }
 
             PipelineLog.shared.info(
                 .capture,
-                "Updated SCStream live (filterChanged=\(filterChanged)): \(newApplied.pixelWidth)x\(newApplied.pixelHeight) @ \(newApplied.backingScaleFactor)x, fpsCap=\(newApplied.frameRateLimit.map(String.init) ?? "auto(\(newApplied.effectiveFrameRateCap)Hz)"), hdr=\(newApplied.dynamicRange == .hdr), showsCursor=\(newApplied.showsCursor)."
+                "Updated SCStream live: \(newApplied.pixelWidth)x\(newApplied.pixelHeight) @ \(newApplied.backingScaleFactor)x, fpsCap=\(newApplied.frameRateLimit.map(String.init) ?? "auto(\(newApplied.effectiveFrameRateCap)Hz)"), hdr=\(newApplied.dynamicRange == .hdr), showsCursor=\(newApplied.showsCursor)."
             )
         }
     }
@@ -711,7 +489,6 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
             s.isRunning = false
             s.isPaused = false
             s.appliedConfig = nil
-            s.detectedChildWindowShrink = false
             s.activeWindow = nil
             s.activeProfile = nil
             s.activeScalingMode = nil
@@ -747,134 +524,6 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         }
     }
 
-    private func buildFilterAndConfiguration(
-        window: WindowDescriptor,
-        profile: Profile,
-        displays: [DisplayDescriptor],
-        useDisplayScopedWindowCapture: Bool = false,
-        isFullscreenWindow: Bool = false
-    ) async throws -> (SCContentFilter, SCStreamConfiguration, AppliedStreamConfig) {
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(
-                true,
-                onScreenWindowsOnly: false
-            )
-        } catch {
-            throw EngineError.captureStartFailed("Unable to query SCShareableContent: \(error.localizedDescription)")
-        }
-
-        let targetDisplayDescriptor = ScreenGeometry.bestDisplay(forCGRect: window.cgBounds, in: displays)
-            ?? ScreenGeometry.primaryDisplay(in: displays)
-        let targetDisplayID = targetDisplayDescriptor?.id ?? CGMainDisplayID()
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-
-        let filter: SCContentFilter
-        var resolvedDisplayScoped = false
-        var resolvedLocalSourceRect: CGRect? = nil
-
-        switch profile.capture.captureMode {
-        case .window:
-            guard let scWindow = content.windows.first(where: { $0.windowID == window.windowID }) else {
-                throw EngineError.targetWindowNotFound(window.windowID)
-            }
-            let captureWindowBounds = (scWindow.frame.width >= 64 && scWindow.frame.height >= 64)
-                ? scWindow.frame
-                : window.cgBounds
-            if useDisplayScopedWindowCapture,
-               let scDisplay = content.displays.first(where: { $0.displayID == targetDisplayID }),
-               let localSource = Self.computeDisplayLocalSourceRect(
-                   windowCGRect: captureWindowBounds,
-                   displayCGBounds: scDisplay.frame
-               )
-            {
-                // Display-scoped capture with exact display-local `sourceRect`:
-                // guarantees `contentScale == 1.0` pixel-exact sharpness (completely immune to
-                // child-window hover blur from Chrome `StatusBubbleMac` / tooltips / offscreen
-                // fullscreen toolbars and macOS window bezel mismatches), while still capturing
-                // tooltips, status bubbles, and context menus belonging to the target app!
-                let displayFilter: SCContentFilter
-                if isFullscreenWindow && window.pid != ownPID {
-                    if let ownApp = content.applications.first(where: { $0.processID == ownPID }) {
-                        displayFilter = SCContentFilter(
-                            display: scDisplay,
-                            excludingApplications: [ownApp],
-                            exceptingWindows: []
-                        )
-                    } else {
-                        let ownWindows = content.windows.filter { $0.owningApplication?.processID == ownPID }
-                        displayFilter = SCContentFilter(display: scDisplay, excludingWindows: ownWindows)
-                    }
-                } else if window.pid != ownPID,
-                          let targetApp = content.applications.first(where: { $0.processID == window.pid })
-                {
-                    // Include the target app (so dynamically created child tooltips, status bubbles,
-                    // dropdowns, and context menus render cleanly at 1:1) while excluding any OTHER
-                    // major layer-0 windows of the same app so stacked sibling windows never bleed in.
-                    let siblingMajorWindows = content.windows.filter { candidate in
-                        candidate.owningApplication?.processID == window.pid
-                            && candidate.windowID != scWindow.windowID
-                            && candidate.windowLayer == 0
-                            && candidate.frame.width >= 150
-                            && candidate.frame.height >= 120
-                    }
-                    displayFilter = SCContentFilter(
-                        display: scDisplay,
-                        including: [targetApp],
-                        exceptingWindows: siblingMajorWindows
-                    )
-                } else {
-                    displayFilter = SCContentFilter(display: scDisplay, including: [scWindow])
-                }
-                if #available(macOS 14.2, *) {
-                    displayFilter.includeMenuBar = false
-                }
-                filter = displayFilter
-                resolvedDisplayScoped = true
-                resolvedLocalSourceRect = localSource
-            } else {
-                filter = SCContentFilter(desktopIndependentWindow: scWindow)
-            }
-
-        case .display:
-            guard let scDisplay = content.displays.first(where: { $0.displayID == targetDisplayID })
-                ?? content.displays.first
-            else {
-                throw EngineError.targetWindowNotCapturable("No matching SCDisplay found for display capture.")
-            }
-            let displayFilter: SCContentFilter
-            if let ownApp = content.applications.first(where: { $0.processID == ownPID }) {
-                displayFilter = SCContentFilter(
-                    display: scDisplay,
-                    excludingApplications: [ownApp],
-                    exceptingWindows: []
-                )
-            } else {
-                let ownWindows = content.windows.filter { $0.owningApplication?.processID == ownPID }
-                displayFilter = SCContentFilter(display: scDisplay, excludingWindows: ownWindows)
-            }
-            if #available(macOS 14.2, *) {
-                displayFilter.includeMenuBar = false
-            }
-            filter = displayFilter
-        }
-
-        // Resolve accurate pixel dimensions from ScreenCaptureKit's own filter info (macOS 14.0+).
-        let filterInfo = SCShareableContent.info(for: filter)
-        let (config, applied) = await buildStreamConfiguration(
-            window: window,
-            profile: profile,
-            displays: displays,
-            targetDisplayDescriptor: targetDisplayDescriptor,
-            targetDisplayID: targetDisplayID,
-            filterPointPixelScale: Double(filterInfo.pointPixelScale),
-            filterContentSize: resolvedDisplayScoped ? nil : filterInfo.contentRect.size,
-            usesDisplayScopedWindowCapture: resolvedDisplayScoped,
-            displayLocalSourceRect: resolvedLocalSourceRect
-        )
-        return (filter, config, applied)
-    }
-
     private func buildStreamConfiguration(
         window: WindowDescriptor,
         profile: Profile,
@@ -882,9 +531,7 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         targetDisplayDescriptor: DisplayDescriptor?,
         targetDisplayID: CGDirectDisplayID,
         filterPointPixelScale: Double?,
-        filterContentSize: CGSize?,
-        usesDisplayScopedWindowCapture: Bool = false,
-        displayLocalSourceRect: CGRect? = nil
+        filterContentSize: CGSize?
     ) async -> (SCStreamConfiguration, AppliedStreamConfig) {
         let resolvedScale = max(
             1.0,
@@ -894,12 +541,8 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         )
 
         let basePointSize: CGSize
-        if usesDisplayScopedWindowCapture, let localSource = displayLocalSourceRect {
-            basePointSize = localSource.size
-        } else if let contentSize = filterContentSize, contentSize.width >= 16 && contentSize.height >= 16 {
+        if let contentSize = filterContentSize, contentSize.width >= 16 && contentSize.height >= 16 {
             basePointSize = contentSize
-        } else if profile.capture.captureMode == .display, let d = targetDisplayDescriptor {
-            basePointSize = d.cgBounds.size
         } else {
             basePointSize = window.cgBounds.size
         }
@@ -910,9 +553,7 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         let config = SCStreamConfiguration()
         config.width = pixelWidth
         config.height = pixelHeight
-        if usesDisplayScopedWindowCapture, let localSource = displayLocalSourceRect {
-            config.sourceRect = localSource
-        }
+        config.includeChildWindows = false
         config.scalesToFit = true
         config.preservesAspectRatio = true
         config.ignoreShadowsSingleWindow = profile.capture.ignoreShadows
@@ -991,11 +632,9 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
         config.colorSpaceName = resolvedColorSpaceName
 
         let applied = AppliedStreamConfig(
-            captureMode: profile.capture.captureMode,
+            captureMode: .window,
             windowID: window.windowID,
             displayID: targetDisplayID,
-            usesDisplayScopedWindowCapture: usesDisplayScopedWindowCapture && displayLocalSourceRect != nil,
-            sourceRect: usesDisplayScopedWindowCapture ? displayLocalSourceRect : nil,
             pixelWidth: pixelWidth,
             pixelHeight: pixelHeight,
             backingScaleFactor: resolvedScale,
@@ -1150,10 +789,7 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
             guard s.isRunning, let applied = s.appliedConfig else { return (false, nil, nil) }
 
             let prev = s.lastReportedScreenRect
-            // In display-scoped `sourceRect` mode, SCStreamFrameInfo.screenRect echoes our configured
-            // sourceRect rather than live window moves (`WindowLifecycleWatcher` owns live bounds updates),
-            // so never let pre-update frames emit stale `.windowBoundsChanged` feedback loops.
-            let movedOrResized = !applied.usesDisplayScopedWindowCapture && (
+            let movedOrResized = (
                 abs(prev.origin.x - screenRect.origin.x) >= 1.0
                     || abs(prev.origin.y - screenRect.origin.y) >= 1.0
                     || abs(prev.size.width - screenRect.size.width) >= 1.0
@@ -1181,21 +817,7 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
                     textureSize: PixelSize(width: pixelWidth, height: pixelHeight)
                 ) != nil
 
-                // Detect ANY child-window / tooltip / status-bubble shrink in `desktopIndependentWindow`
-                // (even a 0.5 pt protrusion drops `contentScale` to ~0.9979 and destroys >85% pixel contrast):
-                // switch immediately to display-scoped `sourceRect` capture!
-                let detectedOffscreenChildShrink = !applied.usesDisplayScopedWindowCapture
-                    && applied.ignoreShadows
-                    && contentScale < 0.999
-                    && abs(pixelWidth - expectedW) <= 4
-                    && abs(pixelHeight - expectedH) <= 4
-                if detectedOffscreenChildShrink {
-                    s.detectedChildWindowShrink = true
-                }
-
-                // Reconfigure on ANY pixel size, content scale, aspect ratio, padding, or backing scale change.
-                if detectedOffscreenChildShrink
-                    || contentScaleDrifted
+                if contentScaleDrifted
                     || aspectRatioChanged
                     || hasContentPadding
                     || abs(expectedW - applied.pixelWidth) >= 2
@@ -1205,14 +827,12 @@ public final class ScreenCaptureEngine: NSObject, FrameCaptureSession, @unchecke
                     || abs(pixelHeight - expectedH) >= 2
                 {
                     if var win = s.activeWindow, let prof = s.activeProfile, let mode = s.activeScalingMode {
-                        if !applied.usesDisplayScopedWindowCapture {
-                            win.cgBounds = screenRect
-                        }
+                        win.cgBounds = screenRect
                         win.backingScaleFactor = scaleFactor
                         s.activeWindow = win
                         // Snap quickly (40ms) on fullscreen transitions / aspect shifts / SCK padding / child shrink,
                         // while keeping 180ms settle debounce for gradual drags & titlebar zooms.
-                        let debounceMs = (detectedOffscreenChildShrink || contentScale < 0.999 || aspectRatioChanged || hasContentPadding)
+                        let debounceMs = (contentScale < 0.999 || aspectRatioChanged || hasContentPadding)
                             ? Self.fastResizeDebounceMilliseconds
                             : Self.resizeDebounceMilliseconds
                         reconfigPayload = (win, prof, mode, debounceMs)

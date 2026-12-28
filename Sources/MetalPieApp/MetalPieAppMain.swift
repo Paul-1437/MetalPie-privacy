@@ -79,10 +79,10 @@ struct MetalPieApp: App {
             CommandMenu("MetalPie") {
                 let l10n = coordinator.l10n
                 Button(l10n.tr("Fullscreen Scale", "全屏缩放")) {
-                    Task { await coordinator.startScalingFrontmost(presentationOverride: .fullscreen) }
+                    Task { await coordinator.chooseWindowAndScale(presentationOverride: .fullscreen) }
                 }
                 Button(l10n.tr("Windowed Scale", "窗口缩放")) {
-                    Task { await coordinator.startScalingFrontmost(presentationOverride: .windowed()) }
+                    Task { await coordinator.chooseWindowAndScale(presentationOverride: .windowed()) }
                 }
                 Button(l10n.tr("Countdown (\(coordinator.config.countdownSeconds)s)", "倒计时 \(coordinator.config.countdownSeconds)s")) {
                     coordinator.startCountdownScale(mode: .fullscreen)
@@ -131,19 +131,16 @@ struct MetalPieApp: App {
         Divider()
 
         Button(l10n.tr("Fullscreen Scale", "全屏缩放")) {
-            Task { await coordinator.startScalingFrontmost(presentationOverride: .fullscreen) }
+            Task { await coordinator.chooseWindowAndScale(presentationOverride: .fullscreen) }
         }
-        .disabled(!coordinator.permissions.screenRecordingGranted)
 
         Button(l10n.tr("Windowed Scale", "窗口缩放")) {
-            Task { await coordinator.startScalingFrontmost(presentationOverride: .windowed()) }
+            Task { await coordinator.chooseWindowAndScale(presentationOverride: .windowed()) }
         }
-        .disabled(!coordinator.permissions.screenRecordingGranted)
 
         Button(l10n.tr("Countdown (\(coordinator.config.countdownSeconds)s)", "倒计时 \(coordinator.config.countdownSeconds)s")) {
             coordinator.startCountdownScale(mode: .fullscreen)
         }
-        .disabled(!coordinator.permissions.screenRecordingGranted)
 
         Divider()
 
@@ -324,14 +321,6 @@ struct MetalPieApp: App {
                 outputSize: PixelSize(width: 2560, height: 1440),
                 iterations: 2
             )
-        }
-
-        // Wait briefly for initial window list / thumbnails on Home tab.
-        if coordinator.selectedTab == .home {
-            for _ in 0..<40 {
-                if !coordinator.isRefreshingWindows { break }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
         }
 
         // Let SwiftUI layout & CoreAnimation commit cleanly.

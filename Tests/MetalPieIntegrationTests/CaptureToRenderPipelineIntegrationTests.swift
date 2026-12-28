@@ -1,3 +1,4 @@
+import ScreenCaptureKit
 import AppKit
 import CoreGraphics
 import CoreVideo
@@ -1147,94 +1148,11 @@ struct CaptureToRenderPipelineIntegrationTests {
         #expect(resumedFPS >= 58.0 && resumedFPS <= 62.0, "Post-pause 60 Hz cadence reported \(resumedFPS) fps")
     }
 
-    @Test("ScreenCaptureEngine computes display-local sourceRects across primary & negative-CG-Y displays and neutralizes Chrome offscreen child-window shrink")
+    @Test("Window capture excludes child windows and rejects a change of target")
     @MainActor
-    func displayScopedCaptureNeutralizesChromeOffscreenChildShrink() async throws {
-        let primary = DisplayDescriptor(
-            id: 1,
-            name: "Built-in Retina Display",
-            cocoaFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
-            cgBounds: CGRect(x: 0, y: 0, width: 1512, height: 982),
-            backingScaleFactor: 2.0,
-            refreshRateHz: 120.0,
-            maxEDRHeadroom: 16.0,
-            isPrimary: true,
-            safeAreaTopInset: 33.0
-        )
-        let dell = DisplayDescriptor(
-            id: 3,
-            name: "DELL P2422H",
-            cocoaFrame: CGRect(x: 1512, y: 982, width: 1280, height: 720),
-            cgBounds: CGRect(x: 1512, y: -720, width: 1280, height: 720),
-            backingScaleFactor: 2.0,
-            refreshRateHz: 60.0,
-            maxEDRHeadroom: 1.0,
-            isPrimary: false,
-            safeAreaTopInset: 0.0
-        )
-        let displays = [primary, dell]
-
-        // 1. Primary MacBook notch-inset fullscreen window -> display-local (0, 33, 1512, 949)
-        let primaryLocal = ScreenCaptureEngine.computeDisplayLocalSourceRect(
-            windowCGRect: CGRect(x: 0, y: 33, width: 1512, height: 949),
-            displayCGBounds: primary.cgBounds
-        )
-        #expect(primaryLocal == CGRect(x: 0, y: 33, width: 1512, height: 949))
-
-        // 2. Secondary negative-CG-Y DELL window -> display-local (100, 100, 800, 500)
-        let dellLocal = ScreenCaptureEngine.computeDisplayLocalSourceRect(
-            windowCGRect: CGRect(x: 1612, y: -620, width: 800, height: 500),
-            displayCGBounds: dell.cgBounds
-        )
-        #expect(dellLocal == CGRect(x: 100, y: 100, width: 800, height: 500))
-
-        // 3. Policy selects display-scoped capture for fullscreen windows, fully on-display desktop windows
-        //    (preventing Chrome StatusBubbleMac / tooltip sub-pixel bilinear blur!), and shrink-detected windows,
-        //    while keeping desktopIndependentWindow for partially off-screen desktop windows (or when shadows are captured).
-        #expect(ScreenCaptureEngine.shouldUseDisplayScopedWindowCapture(
-            windowBounds: CGRect(x: 0, y: 33, width: 1512, height: 949),
-            displays: displays,
-            isFullscreenWindow: true,
-            didDetectChildWindowShrink: false,
-            captureMode: .window
-        ) == true)
-        #expect(ScreenCaptureEngine.shouldUseDisplayScopedWindowCapture(
-            windowBounds: CGRect(x: 0, y: 33, width: 1512, height: 949),
-            displays: displays,
-            isFullscreenWindow: false,
-            didDetectChildWindowShrink: true,
-            captureMode: .window
-        ) == true)
-        #expect(ScreenCaptureEngine.shouldUseDisplayScopedWindowCapture(
-            windowBounds: CGRect(x: 100, y: 120, width: 900, height: 600),
-            displays: displays,
-            isFullscreenWindow: false,
-            didDetectChildWindowShrink: false,
-            captureMode: .window
-        ) == true)
-        // Partially off-screen window (left edge at -150) falls back to desktopIndependentWindow unless shrink detected.
-        #expect(ScreenCaptureEngine.shouldUseDisplayScopedWindowCapture(
-            windowBounds: CGRect(x: -150, y: 120, width: 900, height: 600),
-            displays: displays,
-            isFullscreenWindow: false,
-            didDetectChildWindowShrink: false,
-            captureMode: .window
-        ) == false)
-        // Explicit shadow capture (`ignoreShadows == false`) keeps desktopIndependentWindow for desktop windows.
-        #expect(ScreenCaptureEngine.shouldUseDisplayScopedWindowCapture(
-            windowBounds: CGRect(x: 100, y: 120, width: 900, height: 600),
-            displays: displays,
-            isFullscreenWindow: false,
-            didDetectChildWindowShrink: false,
-            captureMode: .window,
-            ignoreShadows: false
-        ) == false)
-
-        // 4. Live SCStream hardware test: reproduce Chrome's exact (0, 33, 1512, 949) window with attached
-        //    offscreen child toolbar at CG y = -113 and verify ScreenCaptureEngine delivers full 100% contentRect
-        //    (zero 1310x949 / 0.867 shrink!) when Screen Recording permission is granted and display is awake.
-        guard CGPreflightScreenCaptureAccess(),
-              CGDisplayIsAsleep(CGMainDisplayID()) == 0,
+    func singleWindowCapture() async throws {
+        // Exercise the stream with a window owned by this test process only.
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0,
               let device = MTLCreateSystemDefaultDevice(),
               let primaryScreen = NSScreen.screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? NSScreen.main
         else {
@@ -1291,6 +1209,9 @@ struct CaptureToRenderPipelineIntegrationTests {
         let engine = try ScreenCaptureEngine(device: device)
         let latestFrame = OSAllocatedUnfairLock<CapturedFrame?>(initialState: nil)
         try await engine.start(
+            selection: try WindowSelection(filter: SCContentFilter(desktopIndependentWindow:
+                try #require(try await SCShareableContent.currentProcess.windows.first { $0.windowID == parentWID })
+            )),
             window: targetDesc,
             profile: .defaultProfile,
             scalingMode: .defaultMode,
@@ -1303,11 +1224,17 @@ struct CaptureToRenderPipelineIntegrationTests {
             Task { await engine.stop() }
         }
 
+        var other = targetDesc
+        other.windowID = CGWindowID(childWin.windowNumber)
+        await #expect(throws: EngineError.self) {
+            try await engine.updateConfiguration(window: other, profile: .defaultProfile, scalingMode: .defaultMode)
+        }
+
         let backingScale = Double(primaryScreen.backingScaleFactor)
         let expectedMinW = Int((Double(winW) * backingScale).rounded()) - 4
         let expectedMinH = Int((Double(winH) * backingScale).rounded()) - 4
 
-        // Wait up to 1.5s for automatic child-window shrink detection + 40ms live filter switch to settle!
+        // Wait for the first full-size frame with child windows excluded.
         let settled = await waitForCondition(timeoutSeconds: 1.5) {
             guard let f = latestFrame.withLock({ $0 }) else { return false }
             let sub = ScalingLayoutCalculator.activeContentSubRect(

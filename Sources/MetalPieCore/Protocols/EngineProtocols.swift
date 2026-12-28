@@ -6,7 +6,6 @@ import Metal
 
 /// Unified error type shared across capture, shader, input, and UI layers.
 public enum EngineError: Error, LocalizedError, Sendable, Equatable {
-    case screenRecordingPermissionDenied
     case accessibilityPermissionDenied
     case targetWindowNotFound(CGWindowID)
     case targetWindowNotCapturable(String)
@@ -24,8 +23,6 @@ public enum EngineError: Error, LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .screenRecordingPermissionDenied:
-            return "Screen Recording permission is required to capture windows."
         case .accessibilityPermissionDenied:
             return "Accessibility permission is required for scaled cursor alignment and confinement."
         case .targetWindowNotFound(let id):
@@ -60,11 +57,9 @@ public enum EngineError: Error, LocalizedError, Sendable, Equatable {
 
 /// Snapshot of macOS TCC permission grants required by MetalPie features.
 public struct PermissionStatus: Hashable, Codable, Sendable {
-    public var screenRecordingGranted: Bool
     public var accessibilityGranted: Bool
 
-    public init(screenRecordingGranted: Bool, accessibilityGranted: Bool) {
-        self.screenRecordingGranted = screenRecordingGranted
+    public init(accessibilityGranted: Bool) {
         self.accessibilityGranted = accessibilityGranted
     }
 }
@@ -235,7 +230,9 @@ public enum CaptureSessionEvent: Sendable {
 public protocol FrameCaptureSession: AnyObject, Sendable {
     var isRunning: Bool { get }
 
+    associatedtype Selection: Sendable
     func start(
+        selection: Selection,
         window: WindowDescriptor,
         profile: Profile,
         scalingMode: ScalingMode,

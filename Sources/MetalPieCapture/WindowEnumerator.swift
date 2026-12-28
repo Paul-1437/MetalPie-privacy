@@ -4,11 +4,9 @@ import CoreGraphics
 import Darwin
 import Foundation
 import MetalPieCore
-import ScreenCaptureKit
 import os
 
-/// Discovers macOS displays and capturable application windows, combining `ScreenCaptureKit`,
-/// `CGWindowListCopyWindowInfo`, and `NSRunningApplication` metadata.
+/// Discovers displays and window metadata with CoreGraphics and NSRunningApplication.
 ///
 /// Key capabilities:
 /// - Magpie + MetalGoose system window blacklist (Dock, WindowServer, ControlCenter,
@@ -17,7 +15,6 @@ import os
 /// - Wine / CrossOver raised-layer borderless fullscreen detection (`layer > 0` occupying a display).
 /// - Multi-monitor `DisplayDescriptor` enumeration anchored on the `(0, 0)` primary display with
 ///   accurate Retina scale, ProMotion refresh rate, and EDR headroom.
-/// - Async window thumbnail capture via `SCScreenshotManager` with fallback support.
 public enum WindowEnumerator: Sendable {
     /// Minimum logical point width/height required for a window to be considered capturable.
     public static let minimumWindowDimension: CGFloat = 64.0
@@ -289,12 +286,9 @@ public enum WindowEnumerator: Sendable {
         return result
     }
 
-    // MARK: - Window Enumeration (ScreenCaptureKit + CoreGraphics + NSRunningApplication)
+    // MARK: - Window Enumeration
 
-    /// Rich async window enumeration combining `SCShareableContent` (captures off-space / minimized
-    /// windows and accurate SCK window titles) with `CGWindowListCopyWindowInfo` (layer, alpha,
-    /// onscreen flags, Wine raised-layer detection) and `NSRunningApplication` metadata.
-    ///
+    /// Metadata for profiles and window tracking. No window images are requested.
     /// - Parameters:
     ///   - includeOffScreen: Include minimized or other-Space windows (default `true`).
     ///   - excludedBundleIDs: Additional user-configured bundle IDs to filter out.
@@ -305,21 +299,8 @@ public enum WindowEnumerator: Sendable {
         let displays = await enumerateDisplaysAsync()
         let cgMap = collectCGWindowMetadata(onScreenOnly: !includeOffScreen)
 
-        var scWindowsByID: [CGWindowID: SCWindow] = [:]
-        if CGPreflightScreenCaptureAccess() {
-            if let content = try? await SCShareableContent.excludingDesktopWindows(
-                true,
-                onScreenWindowsOnly: !includeOffScreen
-            ) {
-                for scWin in content.windows {
-                    scWindowsByID[scWin.windowID] = scWin
-                }
-            }
-        }
-
-        return mergeAndFilterWindows(
+        return filterWindows(
             cgWindows: cgMap,
-            scWindowsByID: scWindowsByID,
             displays: displays,
             includeOffScreen: includeOffScreen,
             excludedBundleIDs: excludedBundleIDs
@@ -327,16 +308,14 @@ public enum WindowEnumerator: Sendable {
     }
 
     /// Synchronous window enumeration powered by `CGWindowListCopyWindowInfo` + `NSRunningApplication`.
-    /// Suitable for `WindowLifecycleWatcher` and fallback picker refreshes without awaiting SCK.
     public static func enumerateWindowsSync(
         includeOffScreen: Bool = true,
         excludedBundleIDs: Set<String> = []
     ) -> [WindowDescriptor] {
         let displays = enumerateDisplays()
         let cgMap = collectCGWindowMetadata(onScreenOnly: !includeOffScreen)
-        return mergeAndFilterWindows(
+        return filterWindows(
             cgWindows: cgMap,
-            scWindowsByID: [:],
             displays: displays,
             includeOffScreen: includeOffScreen,
             excludedBundleIDs: excludedBundleIDs
@@ -830,114 +809,6 @@ public enum WindowEnumerator: Sendable {
         return .application
     }
 
-    // MARK: - Window Picker Thumbnail Capture
-
-    /// Captures a scaled thumbnail `CGImage` for the specified window for display in the UI window picker.
-    /// Uses `SCScreenshotManager.captureImage` (macOS 14.0+) without shadows or cursor.
-    public static func captureThumbnail(
-        for windowID: CGWindowID,
-        maxDimension: Int = 480
-    ) async -> CGImage? {
-        guard CGPreflightScreenCaptureAccess() else {
-            return nil
-        }
-
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(
-                true,
-                onScreenWindowsOnly: false
-            )
-            guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
-                return nil
-            }
-
-            let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-            let config = SCStreamConfiguration()
-            let frame = scWindow.frame
-            let safeMax = max(64, maxDimension)
-
-            if frame.width > 0 && frame.height > 0 {
-                let scale = min(1.0, Double(safeMax) / Double(max(frame.width, frame.height)))
-                config.width = max(32, Int((Double(frame.width) * scale).rounded()))
-                config.height = max(32, Int((Double(frame.height) * scale).rounded()))
-            } else {
-                config.width = safeMax
-                config.height = max(32, (safeMax * 9) / 16)
-            }
-
-            config.scalesToFit = true
-            config.preservesAspectRatio = true
-            config.showsCursor = false
-            config.ignoreShadowsSingleWindow = true
-            config.captureResolution = .nominal
-
-            return try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: config
-            )
-        } catch {
-            PipelineLog.shared.debug(
-                .capture,
-                "SCScreenshotManager thumbnail failed for window \(windowID): \(error.localizedDescription); trying fallback."
-            )
-            return captureThumbnailFallback(for: windowID, maxDimension: maxDimension)
-        }
-    }
-
-    /// Best-effort dynamic `CGWindowListCreateImage` fallback for window thumbnails when
-    /// `SCScreenshotManager` fails, resolved via `dlsym` to stay warning-free on macOS 15–27 SDKs.
-    private static func captureThumbnailFallback(
-        for windowID: CGWindowID,
-        maxDimension: Int
-    ) -> CGImage? {
-        typealias CreateImageFn = @convention(c) (
-            CGRect,
-            CGWindowListOption,
-            CGWindowID,
-            CGWindowImageOption
-        ) -> Unmanaged<CGImage>?
-
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else {
-            return nil
-        }
-        let fn = unsafeBitCast(sym, to: CreateImageFn.self)
-        guard let rawImage = fn(
-            .null,
-            .optionIncludingWindow,
-            windowID,
-            [.boundsIgnoreFraming, .nominalResolution]
-        )?.takeRetainedValue() else {
-            return nil
-        }
-
-        let safeMax = max(64, maxDimension)
-        let w = rawImage.width
-        let h = rawImage.height
-        guard w > 0 && h > 0 else { return nil }
-        if max(w, h) <= safeMax {
-            return rawImage
-        }
-
-        let scale = Double(safeMax) / Double(max(w, h))
-        let dstW = max(1, Int((Double(w) * scale).rounded()))
-        let dstH = max(1, Int((Double(h) * scale).rounded()))
-        let colorSpace = rawImage.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil,
-            width: dstW,
-            height: dstH,
-            bitsPerComponent: 8,
-            bytesPerRow: dstW * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return rawImage
-        }
-        ctx.interpolationQuality = .medium
-        ctx.draw(rawImage, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
-        return ctx.makeImage() ?? rawImage
-    }
-
     // MARK: - Private Merging & Parsing
 
     private struct CGWindowMeta: Sendable {
@@ -1002,15 +873,13 @@ public enum WindowEnumerator: Sendable {
         )
     }
 
-    private static func mergeAndFilterWindows(
+    private static func filterWindows(
         cgWindows: [CGWindowMeta],
-        scWindowsByID: [CGWindowID: SCWindow],
         displays: [DisplayDescriptor],
         includeOffScreen: Bool,
         excludedBundleIDs: Set<String>
     ) -> [WindowDescriptor] {
         let loweredExcluded = Set(excludedBundleIDs.map { $0.lowercased() })
-        let cgByID = Dictionary(uniqueKeysWithValues: cgWindows.map { ($0.windowID, $0) })
 
         // Cache NSRunningApplication lookups per PID.
         var appCache: [Int32: NSRunningApplication] = [:]
@@ -1026,13 +895,7 @@ public enum WindowEnumerator: Sendable {
         }
 
         var descriptors: [(zOrder: Int, descriptor: WindowDescriptor)] = []
-        var seenIDs = Set<CGWindowID>()
-
-        // Pass 1: Iterate CG windows in front-to-back z-order, enriching with SCWindow metadata.
         for cg in cgWindows {
-            seenIDs.insert(cg.windowID)
-            let scWin = scWindowsByID[cg.windowID]
-
             let bounds = cg.bounds
             guard bounds.width >= minimumWindowDimension,
                   bounds.height >= minimumWindowDimension,
@@ -1041,7 +904,7 @@ public enum WindowEnumerator: Sendable {
                 continue
             }
 
-            let isOnScreen = scWin?.isOnScreen ?? cg.isOnScreen
+            let isOnScreen = cg.isOnScreen
             if !includeOffScreen && !isOnScreen {
                 continue
             }
@@ -1062,9 +925,8 @@ public enum WindowEnumerator: Sendable {
             guard isAllowedLayer else { continue }
 
             let app = runningApp(for: cg.pid)
-            let bundleID = scWin?.owningApplication?.bundleIdentifier ?? app?.bundleIdentifier
+            let bundleID = app?.bundleIdentifier
             let appName = app?.localizedName
-                ?? scWin?.owningApplication?.applicationName
                 ?? cg.ownerName
             let appPath = app?.bundleURL?.path ?? app?.executableURL?.path
 
@@ -1083,10 +945,7 @@ public enum WindowEnumerator: Sendable {
             }
 
             // Filter empty Finder desktop backdrop window that may appear at layer 0 on some macOS builds.
-            let title = {
-                if let scTitle = scWin?.title, !scTitle.isEmpty { return scTitle }
-                return cg.title
-            }()
+            let title = cg.title
             if bundleID?.lowercased() == "com.apple.finder" && title.isEmpty {
                 let coversDesktop = displays.contains {
                     boundsCoversDisplay(bounds, displayBounds: $0.cgBounds, tolerance: 2.0)
@@ -1115,73 +974,6 @@ public enum WindowEnumerator: Sendable {
                 ownerCategory: category
             )
             descriptors.append((cg.zOrder, descriptor))
-        }
-
-        // Pass 2: Include any SCWindow not present in CG list (e.g. windows on other Spaces when includeOffScreen == true).
-        if includeOffScreen {
-            var fallbackZ = cgWindows.count
-            for (windowID, scWin) in scWindowsByID where !seenIDs.contains(windowID) && cgByID[windowID] == nil {
-                let bounds = scWin.frame.standardized
-                guard bounds.width >= minimumWindowDimension,
-                      bounds.height >= minimumWindowDimension
-                else {
-                    continue
-                }
-
-                let pid = scWin.owningApplication?.processID ?? 0
-                guard pid > 0 else { continue }
-                let app = runningApp(for: pid)
-                let bundleID = scWin.owningApplication?.bundleIdentifier ?? app?.bundleIdentifier
-                let appName = app?.localizedName
-                    ?? scWin.owningApplication?.applicationName
-                    ?? "App (\(pid))"
-                let appPath = app?.bundleURL?.path ?? app?.executableURL?.path
-
-                let layer = scWin.windowLayer
-                let isAllowedLayer = (layer == 0)
-                    || isRaisedFullscreenWindow(
-                        layer: layer,
-                        alpha: 1.0,
-                        bounds: bounds,
-                        displays: displays
-                    )
-                    || isSubstantialFloatingAppWindow(
-                        layer: layer,
-                        alpha: 1.0,
-                        bounds: bounds
-                    )
-                guard isAllowedLayer else { continue }
-
-                let category = classifyOwner(
-                    pid: pid,
-                    bundleIdentifier: bundleID,
-                    ownerName: appName,
-                    layer: layer,
-                    bounds: bounds,
-                    displays: displays
-                )
-                guard category == .application else { continue }
-                if let b = bundleID?.lowercased(), loweredExcluded.contains(b) {
-                    continue
-                }
-
-                let display = ScreenGeometry.bestDisplay(forCGRect: bounds, in: displays)
-                let descriptor = WindowDescriptor(
-                    windowID: windowID,
-                    pid: pid,
-                    appName: appName,
-                    bundleIdentifier: bundleID,
-                    appPath: appPath,
-                    title: scWin.title ?? "",
-                    cgBounds: bounds,
-                    isOnScreen: scWin.isOnScreen,
-                    isMinimized: !scWin.isOnScreen,
-                    backingScaleFactor: display?.backingScaleFactor ?? 2.0,
-                    ownerCategory: category
-                )
-                descriptors.append((fallbackZ, descriptor))
-                fallbackZ += 1
-            }
         }
 
         // Sort: on-screen windows first (in natural front-to-back z-order), then minimized/other-Space windows.

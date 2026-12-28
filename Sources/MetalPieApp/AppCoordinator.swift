@@ -75,7 +75,6 @@ public final class AppCoordinator {
     public var permissions: PermissionStatus
     public var displays: [DisplayDescriptor] = []
     public var windows: [WindowDescriptor] = []
-    public var windowThumbnails: [CGWindowID: NSImage] = [:]
     public var isRefreshingWindows: Bool = false
 
     public var activeWindow: WindowDescriptor?
@@ -230,7 +229,7 @@ public final class AppCoordinator {
     private var lastVRRHUDRenderTime: CFAbsoluteTime = 0
     private var vrrCursorRetryPending: Bool = false
     private var isStartingSession = false
-    private var isRetargetingFullscreenWindow = false
+    private let windowPicker = WindowPicker()
     private var didWarnAccessibilityForCurrentSession = false
 
     private var savedSourceWindowGeometry: SavedSourceWindowGeometry?
@@ -368,7 +367,6 @@ public final class AppCoordinator {
         }
 
         Task {
-            await self.refreshWindows(captureThumbnails: true)
             await self.prewarmDefaultScalingMode()
         }
     }
@@ -406,12 +404,8 @@ public final class AppCoordinator {
         permissionsManager.startPolling(intervalSeconds: 1.5, stopWhenAllGranted: false) { [weak self] status in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let wasScreenGranted = self.permissions.screenRecordingGranted
                 let wasAXGranted = self.permissions.accessibilityGranted
                 self.permissions = status
-                if !wasScreenGranted && status.screenRecordingGranted {
-                    await self.refreshWindows(captureThumbnails: true)
-                }
                 if !wasAXGranted && status.accessibilityGranted && self.isScalingSessionOpen {
                     self.overlayWindowController?.allowInwardResizeBelowSource = true
                     await self.reconfigureActiveSession()
@@ -555,17 +549,7 @@ public final class AppCoordinator {
         autoScaleController.start { [weak self] trigger in
             Task { @MainActor [weak self] in
                 guard let self, !self.isScalingSessionOpen, self.countdownRemaining == nil else { return }
-                let mode = self.config.resolvedScalingMode(for: trigger.profile)
-                do {
-                    try await self.startScaling(
-                        window: trigger.window,
-                        profile: trigger.profile,
-                        scalingMode: mode,
-                        presentationOverride: trigger.presentationMode
-                    )
-                } catch {
-                    PipelineLog.shared.warning(.profile, "Auto-scale failed: \(error.localizedDescription)")
-                }
+                await self.chooseWindowAndScale(presentationOverride: trigger.presentationMode)
             }
         }
 
@@ -907,18 +891,9 @@ public final class AppCoordinator {
 
     // MARK: - Permissions & Window Discovery
 
-    public func requestScreenRecordingPermission() {
-        _ = permissionsManager.requestScreenRecordingAccess()
-        permissions = permissionsManager.currentStatus()
-    }
-
     public func requestAccessibilityPermission() {
         _ = permissionsManager.requestAccessibilityAccess(prompt: true)
         permissions = permissionsManager.currentStatus()
-    }
-
-    public func openScreenRecordingSettings() {
-        _ = permissionsManager.openScreenRecordingSettings()
     }
 
     public func openAccessibilitySettings() {
@@ -929,7 +904,7 @@ public final class AppCoordinator {
         displays = WindowEnumerator.enumerateDisplaysOnMain()
     }
 
-    public func refreshWindows(captureThumbnails: Bool = true) async {
+    public func refreshWindows() async {
         guard !isRefreshingWindows else { return }
         isRefreshingWindows = true
         defer { isRefreshingWindows = false }
@@ -941,37 +916,17 @@ public final class AppCoordinator {
             excludedBundleIDs: excluded
         )
         self.windows = discovered
-
-        guard captureThumbnails, permissions.screenRecordingGranted else { return }
-        let visibleIDs = Set(discovered.map(\.windowID))
-        windowThumbnails = windowThumbnails.filter { visibleIDs.contains($0.key) }
-
-        for win in discovered.prefix(16) {
-            if let cgImg = await WindowEnumerator.captureThumbnail(for: win.windowID, maxDimension: 360) {
-                let nsImg = NSImage(
-                    cgImage: cgImg,
-                    size: NSSize(width: cgImg.width, height: cgImg.height)
-                )
-                windowThumbnails[win.windowID] = nsImg
-            }
-        }
     }
 
     // MARK: - Scaling Session Lifecycle (Fullscreen, Windowed, Countdown)
 
-    public func startCountdownScale(mode: PresentationMode, specificWindow: WindowDescriptor? = nil) {
+    public func startCountdownScale(mode: PresentationMode) {
+        guard !isStartingSession, !isScalingSessionOpen else { return }
         cancelCountdown()
         let totalSeconds = max(1, min(config.countdownSeconds, 5))
         countdownRemaining = totalSeconds
         countdownTargetMode = mode
         telemetry.state = .countingDown
-
-        let modeLabel = mode.isFullscreen
-            ? l10n.tr("Fullscreen", "全屏")
-            : l10n.tr("Windowed", "窗口")
-        let targetAnchor = specificWindow.flatMap {
-            ScreenGeometry.bestDisplay(forCGRect: $0.cgBounds, in: self.displays)?.cocoaFrame
-        }
 
         countdownTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -981,13 +936,11 @@ public final class AppCoordinator {
                 self.toastPanel.show(
                     icon: "timer",
                     title: self.l10n.tr(
-                        "Scaling (\(modeLabel)) in \(remaining)s",
-                        "\(remaining)s 后\(modeLabel)缩放"
+                        "Choose a window in \(remaining)s",
+                        "\(remaining)s 后选择窗口"
                     ),
-                    subtitle: specificWindow?.displayName,
                     style: .countdown,
-                    durationSeconds: nil,
-                    anchorScreenFrame: targetAnchor
+                    durationSeconds: nil
                 )
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -997,22 +950,9 @@ public final class AppCoordinator {
             self.countdownTargetMode = nil
             self.toastPanel.hideImmediately()
 
-            if let specificWindow {
-                let profile = self.config.matchingProfile(for: specificWindow)
-                let scalingMode = self.config.resolvedScalingMode(for: profile)
-                do {
-                    try await self.startScaling(
-                        window: specificWindow,
-                        profile: profile,
-                        scalingMode: scalingMode,
-                        presentationOverride: mode
-                    )
-                } catch {
-                    self.presentSessionError(error)
-                }
-            } else {
-                await self.startScalingFrontmost(presentationOverride: mode)
-            }
+            self.countdownTask = nil
+            self.telemetry.state = .idle
+            await self.chooseWindowAndScale(presentationOverride: mode)
         }
     }
 
@@ -1029,47 +969,7 @@ public final class AppCoordinator {
         }
     }
 
-    public func startScalingFrontmost(presentationOverride: PresentationMode? = nil) async {
-        let candidate: WindowDescriptor?
-        if let front = windowLifecycleWatcher.activeFrontmostWindow(),
-           front.ownerCategory == .application,
-           front.pid != ProcessInfo.processInfo.processIdentifier
-        {
-            candidate = front
-        } else {
-            await refreshWindows(captureThumbnails: false)
-            candidate = windows.first
-        }
-
-        guard let target = candidate else {
-            showToast(
-                icon: "exclamationmark.triangle.fill",
-                title: l10n.tr("No Target Window", "未找到目标窗口"),
-                style: .warning
-            )
-            return
-        }
-
-        let profile = config.matchingProfile(for: target)
-        let scalingMode = config.resolvedScalingMode(for: profile)
-        do {
-            try await startScaling(
-                window: target,
-                profile: profile,
-                scalingMode: scalingMode,
-                presentationOverride: presentationOverride
-            )
-        } catch {
-            presentSessionError(error)
-        }
-    }
-
-    public func startScaling(
-        window: WindowDescriptor,
-        profile: Profile? = nil,
-        scalingMode: ScalingMode? = nil,
-        presentationOverride: PresentationMode? = nil
-    ) async throws {
+    public func chooseWindowAndScale(presentationOverride: PresentationMode) async {
         guard !isStartingSession else { return }
         isStartingSession = true
         defer { isStartingSession = false }
@@ -1077,12 +977,24 @@ public final class AppCoordinator {
         cancelCountdown()
         toastPanel.hideImmediately()
         lastErrorMessage = nil
-
-        guard permissionsManager.isScreenRecordingGranted() else {
-            permissions = permissionsManager.currentStatus()
-            throw EngineError.screenRecordingPermissionDenied
+        if isScalingSessionOpen {
+            await stopScaling(isManual: false, showToast: false)
         }
 
+        do {
+            guard let selection = try await windowPicker.choose() else {
+                windowPicker.endSession()
+                return
+            }
+            try await startScaling(selection: selection, presentationOverride: presentationOverride)
+        } catch {
+            windowPicker.endSession()
+            presentSessionError(error)
+        }
+    }
+
+    private func startScaling(selection: WindowSelection, presentationOverride: PresentationMode) async throws {
+        let window = selection.window
         guard let captureEngine = screenCaptureEngine,
               let overlayController = overlayWindowController,
               let renderLoop = renderLoopController,
@@ -1091,18 +1003,13 @@ public final class AppCoordinator {
             throw EngineError.metalDeviceUnavailable
         }
 
-        let resolvedProfile = profile ?? config.matchingProfile(for: window)
-        let resolvedMode = scalingMode ?? config.resolvedScalingMode(for: resolvedProfile)
-        var resolvedPresentation = presentationOverride ?? resolvedProfile.presentationMode
+        let resolvedProfile = config.matchingProfile(for: window)
+        let resolvedMode = config.resolvedScalingMode(for: resolvedProfile)
+        var resolvedPresentation = presentationOverride
 
         if resolvedProfile.threeDGameMode && resolvedPresentation.isWindowed {
             resolvedPresentation = .fullscreen
             PipelineLog.shared.info(.app, "3D Game Mode active — forced fullscreen presentation.")
-        }
-
-        // Cleanly stop any prior session before starting a new one.
-        if isScalingSessionOpen {
-            await stopScaling(isManual: false, showToast: false)
         }
 
         activeWindow = window
@@ -1194,6 +1101,7 @@ public final class AppCoordinator {
         do {
             captureEngine.nonRetinaMode = nonRetinaMode
             try await captureEngine.start(
+                selection: selection,
                 window: sessionWindow,
                 profile: resolvedProfile,
                 scalingMode: resolvedMode,
@@ -1261,6 +1169,7 @@ public final class AppCoordinator {
         profilerHUDPanel.hide()
 
         await screenCaptureEngine?.stop()
+        windowPicker.endSession()
         renderLoopController?.stop()
         detectedOpticalResolution = .unprobed
         overlayWindowController?.close()
@@ -1817,7 +1726,7 @@ public final class AppCoordinator {
             } else if isScalingSessionOpen {
                 await stopScaling(isManual: true, showToast: true)
             } else {
-                await startScalingFrontmost(presentationOverride: .fullscreen)
+                await chooseWindowAndScale(presentationOverride: .fullscreen)
             }
         case .toggleWindowed:
             if countdownRemaining != nil {
@@ -1825,7 +1734,7 @@ public final class AppCoordinator {
             } else if isScalingSessionOpen {
                 await stopScaling(isManual: true, showToast: true)
             } else {
-                await startScalingFrontmost(presentationOverride: .windowed())
+                await chooseWindowAndScale(presentationOverride: .windowed())
             }
         case .toggleToolbar:
             toggleToolbarVisibility()
@@ -2003,14 +1912,6 @@ public final class AppCoordinator {
 
         switch event {
         case .targetLostFocus:
-            // If the same app is still frontmost (e.g. Chrome/Safari entering or exiting HTML5
-            // fullscreen video), seamlessly follow the replacement window instead of suspending!
-            if let currentWin = activeWindow,
-               NSWorkspace.shared.frontmostApplication?.processIdentifier == currentWin.pid,
-               await attemptFollowFullscreenReplacementWindow(forPreviousWindow: currentWin, allowShortSettleWait: false)
-            {
-                return
-            }
             // Immediately hide overlay & restore OS cursor on Cmd+Tab (zero stuck overlay!).
             overlayWindowController?.suspend()
             screenCaptureEngine?.setPaused(true)
@@ -2039,11 +1940,6 @@ public final class AppCoordinator {
             startOrUpdatePopupMenuMonitor()
 
         case .targetClosed:
-            if let currentWin = activeWindow,
-               await attemptFollowFullscreenReplacementWindow(forPreviousWindow: currentWin, allowShortSettleWait: true)
-            {
-                return
-            }
             // Immediately tear down cleanly (zero orphan overlay!).
             await stopScaling(
                 isManual: false,
@@ -2052,11 +1948,6 @@ public final class AppCoordinator {
             )
 
         case .targetMinimized:
-            if let currentWin = activeWindow,
-               await attemptFollowFullscreenReplacementWindow(forPreviousWindow: currentWin, allowShortSettleWait: true)
-            {
-                return
-            }
             // Magpie Auto-Reposition Wait: suspend cleanly and auto-resume upon restore.
             overlayWindowController?.suspend()
             screenCaptureEngine?.setPaused(true)
@@ -2118,7 +2009,7 @@ public final class AppCoordinator {
             if let profile = activeProfile, let mode = activeScalingMode {
                 let effectiveProfile = effectiveProfileForSession(profile)
                 // Debounce live resize SCStream updates so titlebar double-click zoom animations and
-                // edge drags never trigger mid-animation SCShareableContent / IOSurface teardown storms.
+                // edge drags never trigger mid-animation IOSurface teardown storms.
                 if !(suppressWindowedOverlayMove && sizeUnchanged) {
                     screenCaptureEngine?.requestDebouncedResizeReconfiguration(
                         window: updatedWindow,
@@ -2159,17 +2050,13 @@ public final class AppCoordinator {
         case .activeSpaceChanged:
             if let currentWin = activeWindow {
                 let wasNativeFS = overlayWindowController?.isCoveringNativeFullscreenSpace ?? false
-                let followed = await attemptFollowFullscreenReplacementWindow(
-                    forPreviousWindow: currentWin,
-                    allowShortSettleWait: true
-                )
-                if !followed && isScalingSessionOpen && activeWindow?.windowID == currentWin.windowID {
+                if isScalingSessionOpen && activeWindow?.windowID == currentWin.windowID {
                     if let refreshed = WindowEnumerator.windowDescriptor(for: currentWin.windowID),
                        refreshed.isOnScreen
                     {
                         // Same windowID transitioned Spaces (e.g. Chrome/Safari entering or exiting
                         // HTML5 native fullscreen while reusing the same CGWindowID): immediately sync
-                        // overlay level/policy, render fullscreen SR gating, and SCStream filter mode!
+                        // overlay level/policy, render fullscreen SR gating, and stream geometry!
                         activeWindow = refreshed
                         overlayWindowController?.updateSourceWindowGeometry(
                             refreshed.cgBounds,
@@ -3142,150 +3029,6 @@ public final class AppCoordinator {
                 self.overlayWindowController?.setPopupMenuLevelBoost(shouldBoost)
             }
         }
-    }
-
-    private func attemptFollowFullscreenReplacementWindow(
-        forPreviousWindow previousWindow: WindowDescriptor,
-        allowShortSettleWait: Bool
-    ) async -> Bool {
-        guard isScalingSessionOpen, !isStartingSession, !isRetargetingFullscreenWindow else {
-            return false
-        }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == previousWindow.pid else {
-            return false
-        }
-
-        let currentDisplaysSnapshot = displays.isEmpty ? WindowEnumerator.enumerateDisplaysOnMain() : displays
-        let wasFullscreenSource = (overlayWindowController?.isCoveringNativeFullscreenSpace ?? false)
-            || currentDisplaysSnapshot.contains {
-                WindowEnumerator.boundsCoversDisplay(previousWindow.cgBounds, displayBounds: $0.cgBounds, tolerance: 4.0)
-            }
-            || WindowEnumerator.isNotchInsetFullscreenBounds(previousWindow.cgBounds, displays: currentDisplaysSnapshot)
-
-        let maxAttempts = allowShortSettleWait ? (wasFullscreenSource ? 5 : 3) : 1
-        for attempt in 0..<maxAttempts {
-            if attempt > 0 {
-                try? await Task.sleep(for: .milliseconds(110))
-                guard isScalingSessionOpen,
-                      !isStartingSession,
-                      !isRetargetingFullscreenWindow,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == previousWindow.pid
-                else {
-                    return false
-                }
-            }
-
-            let currentDisplays = displays.isEmpty ? WindowEnumerator.enumerateDisplaysOnMain() : displays
-            if let replacement = WindowLifecycleWatcher.findFullscreenReplacementWindow(
-                forPID: previousWindow.pid,
-                excluding: previousWindow.windowID,
-                displays: currentDisplays
-            ) {
-                await retargetActiveSession(to: replacement, previousWindowID: previousWindow.windowID)
-                return true
-            }
-
-            // Smooth fullscreen video exit (`Esc` out of Bilibili/Safari/Chrome/IINA native fullscreen):
-            // once the native fullscreen video window leaves/closes and the same app remains frontmost
-            // with a normal desktop window (`W1`), seamlessly follow back to `W1` so OverlayWindowController
-            // transitions cleanly from level `19` -> `98`/`21` and restores `.regular` activation policy!
-            if wasFullscreenSource {
-                let prevStillOnScreen = WindowEnumerator.windowDescriptor(for: previousWindow.windowID)?.isOnScreen ?? false
-                if !prevStillOnScreen,
-                   let desktopFallback = WindowEnumerator.bestTargetWindow(
-                       forPID: previousWindow.pid,
-                       displays: currentDisplays
-                   ),
-                   desktopFallback.windowID != previousWindow.windowID
-                {
-                    await retargetActiveSession(to: desktopFallback, previousWindowID: previousWindow.windowID)
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private func retargetActiveSession(
-        to replacement: WindowDescriptor,
-        previousWindowID: CGWindowID
-    ) async {
-        guard isScalingSessionOpen,
-              !isRetargetingFullscreenWindow,
-              let overlayController = overlayWindowController,
-              let captureEngine = screenCaptureEngine,
-              let renderLoop = renderLoopController,
-              let profile = activeProfile,
-              let mode = activeScalingMode
-        else {
-            return
-        }
-
-        isRetargetingFullscreenWindow = true
-        defer { isRetargetingFullscreenWindow = false }
-
-        savedSourceWindowGeometry = nil
-        cachedAXWindowRef = nil
-        selfRepositionGuard = nil
-        activeWindow = replacement
-        telemetry.targetWindowName = replacement.displayName
-
-        let effectiveProfile = effectiveProfileForSession(profile)
-        let metrics = overlayController.prepareOverlay(
-            sourceWindow: replacement,
-            profile: effectiveProfile,
-            presentationOverride: activePresentationMode
-        )
-        lastOverlayMetrics = metrics
-        let isVRR = metrics.isVRRDirectScanoutActive
-        cursorCallbackFastPath.withLock { $0.isVRRDirectScanoutActive = isVRR }
-
-        do {
-            try await captureEngine.updateConfiguration(
-                window: replacement,
-                profile: effectiveProfile,
-                scalingMode: mode
-            )
-        } catch {
-            PipelineLog.shared.warning(
-                .app,
-                "Fullscreen follow live filter update failed (\(error.localizedDescription)); keeping session."
-            )
-        }
-
-        renderLoop.updateConfiguration(RenderSessionConfiguration(
-            targetWindowName: replacement.displayName,
-            profile: effectiveProfile,
-            scalingMode: mode,
-            overlayMetrics: metrics,
-            vrrDirectScanout: metrics.isVRRDirectScanoutActive,
-            isNativeFullscreenSource: isFullscreenVideoOrGameSource(for: replacement)
-        ))
-        captureEngine.setPaused(isPaused)
-        renderLoop.setPaused(isPaused)
-
-        configureCursorForActiveSession(
-            window: replacement,
-            profile: effectiveProfile,
-            metrics: metrics,
-            layout: nil
-        )
-        if !isPaused {
-            cursorController.resume()
-            overlayController.revealAfterFirstFrame()
-            telemetry.state = .running
-        }
-
-        windowLifecycleWatcher.updateTrackedWindow(replacement.windowID)
-        autoScaleController.setCurrentlyScaling(window: replacement)
-        syncOverlayChromeVisibility(profile: effectiveProfile, metrics: metrics)
-        syncIgnoredOverlayWindowIDsIfNeeded(force: true)
-        startOrUpdatePopupMenuMonitor()
-
-        PipelineLog.shared.info(
-            .app,
-            "Followed fullscreen replacement window \(replacement.windowID) for '\(replacement.appName)' (replaced \(previousWindowID))."
-        )
     }
 
     private func syncIgnoredOverlayWindowIDsIfNeeded(force: Bool = false) {
